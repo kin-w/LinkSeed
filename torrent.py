@@ -8,6 +8,18 @@ MIN_PIECE = 16 * 1024
 MAX_PIECE = 128 * 1024 * 1024
 
 
+def _load_version():
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip() or "1.0"
+    except OSError:
+        return "1.0"
+
+
+CREATED_BY = "LinkSeed " + _load_version()
+
+
 class TorrentError(ValueError):
     pass
 
@@ -273,7 +285,7 @@ def _build_meta(layout, piece, pieces_blob, trackers, private, comment, embedded
     meta = {
         "info": info,
         "creation date": int(time.time()),
-        "created by": "LinkSeed 1.0",
+        "created by": CREATED_BY,
         "encoding": "UTF-8",
     }
     if trackers:

@@ -43,6 +43,17 @@ from torrent import (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.realpath(os.path.join(BASE_DIR, "static"))
 
+
+def _load_version():
+    try:
+        with open(os.path.join(BASE_DIR, "VERSION"), encoding="utf-8") as fh:
+            return fh.read().strip() or "dev"
+    except OSError:
+        return "dev"
+
+
+VERSION = _load_version()
+
 DATA_DIR = os.path.realpath(os.environ.get("ED2K_DATA", "/data"))
 BLOB_DIR = os.path.join(DATA_DIR, "blobs")
 TORRENT_DIR = os.path.join(DATA_DIR, "torrents")
@@ -2042,7 +2053,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_api(self, method, path, query):
         if method == "GET" and path == "/api/health":
-            return self._send_json({"ok": True, "md4": _MD4_BACKEND})
+            return self._send_json({"ok": True, "md4": _MD4_BACKEND, "version": VERSION})
 
         if method == "GET" and path == "/api/auth":
             return self._send_json({"required": bool(PASSWORD), "authed": self._authed()})

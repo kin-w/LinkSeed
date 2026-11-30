@@ -23,7 +23,7 @@ RUN apt-get update \
     fi \
  && rm -rf /var/lib/apt/lists/*
 
-COPY app.py ed2k.py torrent.py /app/
+COPY app.py ed2k.py torrent.py VERSION /app/
 COPY static /app/static
 
 RUN mkdir -p /data/blobs /data/torrents /host

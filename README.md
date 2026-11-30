@@ -11,6 +11,10 @@
   <a href="https://github.com/kin-w/LinkSeed/actions/workflows/docker-publish.yml"><img src="https://github.com/kin-w/LinkSeed/actions/workflows/docker-publish.yml/badge.svg" alt="build"></a>
 </p>
 
+<p align="center">
+  <strong>版本 1.1.0</strong> · <strong>更新于 2026-11-30</strong>
+</p>
+
 ---
 
 ## 它解决什么问题
@@ -119,6 +123,8 @@ Windows PowerShell 中挂载路径请使用 `${PWD}/data:/data`。
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+每次推送会同时发布三个标签：`latest`、版本号（如 `1.1.0`）和推送日期（如 `linkseed_20261130`，按中国时间），需要固定版本时可改用后两者。
 
 用 `docker run` 部署时，先 `docker rm -f linkseed` 再重新执行原命令。
 
