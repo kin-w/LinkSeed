@@ -1,0 +1,60 @@
+name: Sync Docker Hub Overview
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Sync overview and remove legacy tag
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          user = os.environ["DOCKERHUB_USERNAME"]
+          token = os.environ["DOCKERHUB_TOKEN"]
+          repo = "linkseed"
+          base = "https://hub.docker.com/v2"
+
+          def call(method, url, data=None, jwt=None):
+              headers = {"Content-Type": "application/json"}
+              if jwt:
+                  headers["Authorization"] = "JWT " + jwt
+              body = json.dumps(data).encode() if data is not None else None
+              request = urllib.request.Request(url, data=body, method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(request) as response:
+                      return response.status, response.read()
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read()
+
+          status, payload = call("POST", base + "/users/login/",
+                                 {"username": user, "password": token})
+          if status >= 300:
+              raise SystemExit("login failed: %s %s" % (status, payload.decode()))
+          jwt = json.loads(payload)["token"]
+
+          status, _ = call("DELETE", "%s/repositories/%s/%s/tags/linkseed_20261130/" % (base, user, repo), jwt=jwt)
+          if status not in (200, 202, 204, 404):
+              raise SystemExit("delete tag failed: %s" % status)
+          print("legacy tag removed:", status)
+
+          with open("README.md", encoding="utf-8") as handle:
+              overview = handle.read()[:24000]
+
+          status, payload = call("PATCH", "%s/repositories/%s/%s/" % (base, user, repo),
+                                 {"full_description": overview}, jwt=jwt)
+          if status >= 300:
+              raise SystemExit("update overview failed: %s %s" % (status, payload.decode()))
+          print("overview synced:", status, len(overview), "chars")
+          PY
