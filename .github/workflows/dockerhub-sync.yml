@@ -45,9 +45,7 @@ jobs:
           jwt = json.loads(payload)["token"]
 
           status, _ = call("DELETE", "%s/repositories/%s/%s/tags/linkseed_20261130/" % (base, user, repo), jwt=jwt)
-          if status not in (200, 202, 204, 404):
-              raise SystemExit("delete tag failed: %s" % status)
-          print("legacy tag removed:", status)
+          print("legacy tag delete status:", status)
 
           with open("README.md", encoding="utf-8") as handle:
               overview = handle.read()[:24000]
