@@ -29,6 +29,8 @@
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 21h16"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></symbol>
+  <symbol id="i-check-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.8.6-1.5 1.2-1.5 2.3"/><path d="M12 17h.01"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M12 13v8"/><path d="m8 17 4-4 4 4"/><path d="M20 16.7A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></symbol>
   <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></symbol>
@@ -63,6 +65,7 @@
       <button class="seg-btn" type="button" data-tab="edit" role="tab" aria-selected="false" title="编辑种子的 Tracker、名称、注释等元数据">编辑种子</button>
     </div>
     <div class="topbar-actions">
+      <button class="icon-btn" id="servicesBtn" type="button" title="推送服务" aria-label="推送服务"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></button>
       <button class="icon-btn" id="settingsBtn" type="button" title="设置" aria-label="设置"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
       <button class="icon-btn" id="themeBtn" type="button" title="切换主题" aria-label="切换主题"><svg class="icon" aria-hidden="true"><use href="#i-auto"/></svg></button>
       <button class="icon-btn" id="helpBtn" type="button" title="快捷键与帮助" aria-label="快捷键与帮助"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg></button>
@@ -80,7 +83,7 @@
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" id="importLinkBtn" type="button" title="粘贴 ED2K 链接或磁力链导入"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg>导入链接</button>
-        <button class="btn btn-ghost" id="browseServerBtn" type="button" title="浏览服务器上的目录并添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-ghost btn-server" id="browseServerBtn" type="button" title="浏览服务器上的目录并添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-secondary" id="addFolderBtn" type="button" title="添加服务器上的整个文件夹"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
         <button class="btn btn-primary" id="addFilesBtn" type="button" title="从本机上传文件"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
@@ -159,7 +162,7 @@
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" id="makeHistoryBtn" type="button" title="查看已生成的种子、磁力链与 ED2K 历史"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>历史</button>
-        <button class="btn btn-ghost" id="makeBrowseBtn" type="button" title="浏览服务器目录添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-ghost btn-server" id="makeBrowseBtn" type="button" title="浏览服务器目录添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-secondary" id="makeAddFolderBtn" type="button" title="从本机选择整个文件夹加入种子"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
         <button class="btn btn-primary" id="makeAddFilesBtn" type="button" title="从本机选择文件加入种子"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
@@ -217,6 +220,9 @@
                 <button type="button" class="select-option" role="option" aria-selected="false" data-value="33554432">32 MiB</button>
                 <button type="button" class="select-option" role="option" aria-selected="false" data-value="67108864">64 MiB</button>
                 <button type="button" class="select-option" role="option" aria-selected="false" data-value="134217728">128 MiB</button>
+                <button type="button" class="select-option" role="option" aria-selected="false" data-value="268435456">256 MiB</button>
+                <button type="button" class="select-option" role="option" aria-selected="false" data-value="536870912">512 MiB</button>
+                <button type="button" class="select-option" role="option" aria-selected="false" data-value="1073741824">1 GiB</button>
               </div>
             </div>
           </label>
@@ -263,9 +269,9 @@
         <p>导入 .torrent，按路径与大小匹配已添加文件，再计算对应的 ED2K 链接。</p>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost" id="parseBrowseBtn" type="button" title="浏览服务器目录，批量选择 .torrent 解析"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
-        <button class="btn btn-secondary" id="parseAddFolderBtn" type="button" title="选择文件夹，自动检测其中的 .torrent 并批量解析"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
-        <button class="btn btn-primary" id="parseAddFilesBtn" type="button" title="选择种子或本机文件；种子会直接解析，其他文件用于匹配"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
+        <button class="btn btn-ghost btn-server" id="parseBrowseBtn" type="button" title="浏览服务器目录，批量选择 .torrent 解析"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-secondary" id="parseAddFolderBtn" type="button" title="选择文件夹，仅解析其中的 .torrent 种子文件"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
+        <button class="btn btn-primary" id="parseAddFilesBtn" type="button" title="仅选择 .torrent 种子文件进行解析"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
     </div>
 
@@ -292,7 +298,7 @@
         <p>载入一个种子可修改名称、注释、来源、私有标记与 Tracker；多个种子仅支持批量修改 Tracker。</p>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost" id="editBrowseBtn" type="button" title="浏览服务器目录，载入 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-ghost btn-server" id="editBrowseBtn" type="button" title="浏览服务器目录，载入 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-primary" id="editPickBtn" type="button" title="从本机选择一个或多个 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>选择种子</button>
       </div>
     </div>
@@ -417,17 +423,18 @@
     <button class="btn btn-danger-ghost btn-sm" id="deleteSelectedBtn" type="button" title="没有选中项时移除全部文件，有选中项时仅移除所选"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移除</button>
   </div>
   <div class="selection-actions" id="makeSelectionActions" hidden>
-    <button class="btn btn-secondary btn-sm" id="torrentSelectAll" type="button" title="没有选中项时全选，已有选中项时取消全选"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span id="torrentSelectAllLabel">全选</span></button>
-    <button class="btn btn-danger-ghost btn-sm" id="torrentRemoveBtn" type="button" title="没有选中项时移除全部制作文件，有选中项时仅移除所选"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移除</button>
-    <span class="bar-sep"></span>
-    <button class="btn btn-primary btn-sm" id="generateTorrentBtn" type="button" title="用所选文件生成 .torrent"><svg class="icon" aria-hidden="true"><use href="#i-magnet"/></svg>生成 .torrent</button>
+    <button class="btn btn-secondary btn-sm" id="generateTorrentBtn" type="button" title="用所选文件生成 .torrent"><svg class="icon" aria-hidden="true"><use href="#i-magnet"/></svg>生成 .torrent</button>
+    <button class="btn btn-primary btn-sm" id="oneClickPublishBtn" type="button" title="用所选文件一键完成：生成种子 → 推送 qBittorrent 做种 → 推送 115 离线"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>一键发布</button>
     <a class="btn btn-secondary btn-sm" id="makeBarDownload" href="#" download hidden title="下载刚生成的 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载 .torrent</a>
     <span class="bar-qb" id="makeBarQb"></span>
     <button class="btn btn-secondary btn-sm" id="makeBarPush115" type="button" data-push="115" hidden title="把生成的种子推送到 115 离线"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>推送 115 离线</button>
     <button class="btn btn-secondary btn-sm" id="makeBarMagnet" type="button" data-copy-magnet="" hidden title="复制生成的磁力链"><svg class="icon" aria-hidden="true"><use href="#i-magnet"/></svg>复制磁力链</button>
+    <span class="bar-sep"></span>
+    <button class="btn btn-secondary btn-sm" id="torrentSelectAll" type="button" title="没有选中项时全选，已有选中项时取消选择"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span id="torrentSelectAllLabel">全选</span></button>
+    <button class="btn btn-danger-ghost btn-sm" id="torrentRemoveBtn" type="button" title="没有选中项时移除全部制作文件，有选中项时仅移除所选"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移除</button>
   </div>
   <div class="selection-actions" id="editSelectionActions" hidden>
-    <button class="btn btn-secondary btn-sm" id="editSelectAll" type="button" title="没有选中项时全选，已有选中项时取消全选"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span id="editSelectAllLabel">全选</span></button>
+    <button class="btn btn-secondary btn-sm" id="editSelectAll" type="button" title="没有选中项时全选，已有选中项时取消选择"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span id="editSelectAllLabel">全选</span></button>
     <button class="btn btn-secondary btn-sm" id="editSelectNone" type="button" title="清空当前选择"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>清空</button>
     <button class="btn btn-danger-ghost btn-sm" id="editRemoveBtn" type="button" title="没有选中项时清空已载入列表，有选中项时仅移除所选"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移除</button>
     <span class="bar-sep"></span>
@@ -462,7 +469,8 @@
 
 <input type="file" id="fileInput" multiple hidden>
 <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
-<input type="file" id="parseFolderInput" webkitdirectory directory multiple hidden>
+<input type="file" id="parseFileInput" accept=".torrent,application/x-bittorrent" multiple hidden>
+<input type="file" id="parseFolderInput" accept=".torrent,application/x-bittorrent" webkitdirectory directory multiple hidden>
 <input type="file" id="editInput" accept=".torrent,application/x-bittorrent" multiple hidden>
 
 <div id="modalRoot"></div>

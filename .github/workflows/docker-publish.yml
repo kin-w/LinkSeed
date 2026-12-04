@@ -18,12 +18,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Read version and China date
+      - name: Read version
         id: vars
         run: |
           VERSION="$(tr -d '[:space:]' < VERSION)"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "date=$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -45,7 +44,6 @@ jobs:
           tags: |
             type=raw,value=latest
             type=raw,value=${{ steps.vars.outputs.version }}
-            type=raw,value=${{ env.IMAGE_NAME }}_${{ steps.vars.outputs.date }}
 
       - name: Build and push
         uses: docker/build-push-action@v6

@@ -496,7 +496,7 @@ def _env_qb_servers():
         return []
     return [{
         "id": "qb1",
-        "name": os.environ.get("ED2K_QB_NAME", "qB").strip() or "qB",
+        "name": os.environ.get("ED2K_QB_NAME", "qBittorrent").strip() or "qBittorrent",
         "url": url,
         "username": os.environ.get("ED2K_QB_USER", "").strip(),
         "password": os.environ.get("ED2K_QB_PASS", ""),
@@ -527,6 +527,13 @@ _settings = {
         "browse_dir": "",
         "last_torrent_job": "",
         "imported": [],
+        "show_local_buttons": False,
+        "oneclick_qb_ids": [],
+        "oneclick_qb_savepath": "",
+        "oneclick_qb_skip_checking": True,
+        "oneclick_qb_start": True,
+        "oneclick_push115": True,
+        "oneclick_cid": "0",
     },
     "prefs_stored": False,
 }
@@ -606,10 +613,43 @@ def _valid_secret_blob(blob):
     )
 
 
+_QB_LEGACY_NAME = re.compile(r"^qB(?: \d+)?$")
+
+
+def _qb_auto_name(servers, index):
+    url = str(servers[index].get("url") or "").strip()
+    host = ""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https"):
+            host = parsed.netloc
+    except ValueError:
+        host = ""
+    base = ("qBittorrent @ " + host) if host else "qBittorrent"
+    taken = {
+        str(server.get("name") or "").strip()
+        for i, server in enumerate(servers)
+        if i != index and str(server.get("name") or "").strip()
+    }
+    if base not in taken:
+        return base
+    serial = 2
+    while ("%s %d" % (base, serial)) in taken:
+        serial += 1
+    return "%s %d" % (base, serial)
+
+
+def _migrate_qb_names(servers):
+    for index, server in enumerate(servers):
+        name = str(server.get("name") or "").strip()
+        if not name or _QB_LEGACY_NAME.match(name):
+            server["name"] = _qb_auto_name(servers, index)
+
+
 def _normalize_qb_server(raw, fallback_password=""):
     server = {
         "id": str(raw.get("id") or "").strip(),
-        "name": str(raw.get("name") or "").strip() or "qB",
+        "name": str(raw.get("name") or "").strip() or "qBittorrent",
         "url": str(raw.get("url") or "").strip().rstrip("/"),
         "username": str(raw.get("username") or "").strip(),
         "password": str(raw.get("password") or "") or fallback_password,
@@ -672,6 +712,13 @@ def _normalize_prefs(raw):
         "browse_dir": browse_dir,
         "last_torrent_job": job_id,
         "imported": imported,
+        "show_local_buttons": bool(data.get("show_local_buttons", False)),
+        "oneclick_qb_ids": [str(item) for item in (data.get("oneclick_qb_ids") or []) if isinstance(item, str)][:10],
+        "oneclick_qb_savepath": str(data.get("oneclick_qb_savepath") or "")[:512],
+        "oneclick_qb_skip_checking": bool(data.get("oneclick_qb_skip_checking", True)),
+        "oneclick_qb_start": bool(data.get("oneclick_qb_start", True)),
+        "oneclick_push115": bool(data.get("oneclick_push115", True)),
+        "oneclick_cid": str(data.get("oneclick_cid") or "0")[:128],
     }
 
 
@@ -694,6 +741,7 @@ def _load_settings():
                     servers.append(_normalize_qb_server(raw))
                 except ApiError:
                     continue
+            _migrate_qb_names(servers)
             _settings["qb_servers"] = servers
         else:
             legacy = data.get("qb")
@@ -705,6 +753,7 @@ def _load_settings():
                 if server:
                     server["id"] = "qb1"
                     _settings["qb_servers"] = [server]
+                    _migrate_qb_names(_settings["qb_servers"])
         stored = data.get("offline115")
         if isinstance(stored, dict):
             target = _settings["offline115"]
@@ -802,6 +851,7 @@ def _update_integrations(payload):
             if server_id in existing:
                 server["last_savepath"] = existing[server_id].get("last_savepath", "")
             incoming.append(server)
+        _migrate_qb_names(incoming)
         with _lock:
             _settings["qb_servers"] = incoming
     offline = payload.get("offline115")
@@ -902,11 +952,11 @@ def _qb_config(server_id=None):
         server = servers[0]
     if server is None:
         if not servers:
-            raise ApiError("未配置 qBittorrent 服务器，请先在「设置」中添加", 400)
+            raise ApiError("未配置 qBittorrent 服务器，请先在「推送服务」中添加", 400)
         raise ApiError("请指定要推送的 qBittorrent 服务器", 400)
     url = str(server.get("url") or "").strip().rstrip("/")
     if not url:
-        raise ApiError("qBittorrent 服务器地址为空，请在「设置」中填写", 400)
+        raise ApiError("qBittorrent 服务器地址为空，请在「推送服务」中填写", 400)
     if not re.match(r"^https?://", url, re.I):
         raise ApiError("qBittorrent 地址必须以 http:// 或 https:// 开头", 400)
     return server, url
@@ -1213,8 +1263,8 @@ def _offline115_credentials():
     if cookie:
         return cookie, default_cid
     if encrypted:
-        raise ApiError("115 Cookie 已加密锁定，请先在「设置」中输入加密密码解锁", 400)
-    raise ApiError("未配置 115 Cookie，请先在「设置」中粘贴", 400)
+        raise ApiError("115 Cookie 已加密锁定，请先在「推送服务」中输入加密密码解锁", 400)
+    raise ApiError("未配置 115 Cookie，请先在「推送服务」中粘贴", 400)
 
 
 def _submit_115_offline(job, save_cid):
@@ -1992,6 +2042,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"ok": True}, headers={"Set-Cookie": cookie})
 
     def _logout(self):
+        if self.headers.get("Content-Length"):
+            try:
+                self._read_body(MAX_JSON_BODY)
+            except ApiError:
+                pass
         token = self._cookies().get(COOKIE_NAME)
         if token:
             with _sessions_lock:
@@ -2588,7 +2643,9 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             merged = copy.deepcopy(_settings["prefs"])
             if isinstance(raw, dict):
-                for key in ("theme", "browse_dir", "last_torrent_job", "imported"):
+                for key in ("theme", "browse_dir", "last_torrent_job", "imported", "show_local_buttons",
+                            "oneclick_qb_ids", "oneclick_qb_savepath", "oneclick_qb_skip_checking",
+                            "oneclick_qb_start", "oneclick_push115", "oneclick_cid"):
                     if key in raw:
                         merged[key] = raw[key]
             _settings["prefs"] = _normalize_prefs(merged)
@@ -2801,8 +2858,8 @@ class Handler(BaseHTTPRequestHandler):
             piece_size = int(payload.get("piece_size") or 0)
         except (TypeError, ValueError):
             piece_size = 0
-        if piece_size and (piece_size < 16384 or piece_size > 134217728 or piece_size & (piece_size - 1)):
-            raise ApiError("分块大小必须是 16 KiB 到 128 MiB 之间的 2 的幂", 400)
+        if piece_size and (piece_size < 16384 or piece_size > 1073741824 or piece_size & (piece_size - 1)):
+            raise ApiError("分块大小必须是 16 KiB 到 1 GiB 之间的 2 的幂", 400)
         return {
             "name": str(payload.get("name") or "").strip()[:200],
             "trackers": trackers,

@@ -59,7 +59,10 @@
     trackerLoading: false,
     trackerAutoLoaded: false,
     integrations: { qb_servers: [], offline115: {} },
-    offlineNotified: false
+    offlineNotified: false,
+    showLocalButtons: false,
+    torrentNameAuto: '',
+    oneClick: { qbIds: [], push115: true, cid: '0', savepath: '', skipChecking: true, start: true }
   };
 
   const rowEls = new Map();
@@ -151,6 +154,18 @@
     if (!el) return;
     el.innerHTML = html;
     el.classList.toggle('meta-chips', !!el.querySelector('.meta-chip'));
+    requestAnimationFrame(syncSelectionBarCompact);
+  }
+
+  function syncSelectionBarCompact() {
+    const bar = $('#selectionBar');
+    if (!bar || !bar.classList.contains('show')) return;
+    const actions = Array.from(bar.querySelectorAll('.selection-actions')).find(el => !el.hidden);
+    if (!actions) return;
+    bar.classList.remove('is-compact');
+    if (bar.scrollWidth > bar.clientWidth + 1 || actions.scrollWidth > actions.clientWidth + 1) {
+      bar.classList.add('is-compact');
+    }
   }
 
   function stamp() {
@@ -941,7 +956,9 @@
           : (complete.length ? metaChips([complete.length + ' 个文件']) : '选择文件或文件夹开始')));
       bar.classList.add('show');
       const anySelected = complete.some(file => state.torrentSelected.has(file.id));
-      $('#torrentSelectAllLabel').textContent = anySelected ? '取消全选' : '全选';
+      $('#torrentSelectAllLabel').textContent = anySelected ? '取消' : '全选';
+      const selectAllIcon = $('#torrentSelectAll use');
+      if (selectAllIcon) selectAllIcon.setAttribute('href', anySelected ? '#i-square' : '#i-check-square');
       $('#torrentSelectAll').disabled = complete.length === 0;
       $('#torrentRemoveBtn').disabled = moduleFiles('make').length === 0;
       updateTorrentButtons();
@@ -953,7 +970,9 @@
       setSelectionLabel(total
         ? metaChips(['已载入 ' + total + ' 个种子', count ? '已选 ' + count + ' 项' : ''])
         : '尚未载入种子');
-      $('#editSelectAllLabel').textContent = count > 0 ? '取消全选' : '全选';
+      $('#editSelectAllLabel').textContent = count > 0 ? '取消' : '全选';
+      const editSelectIcon = $('#editSelectAll use');
+      if (editSelectIcon) editSelectIcon.setAttribute('href', count > 0 ? '#i-square' : '#i-check-square');
       $('#editSelectAll').disabled = total === 0;
       $('#editSelectNone').disabled = count === 0;
       $('#editRemoveBtn').disabled = total === 0;
@@ -1618,6 +1637,8 @@
       : [];
     const computing = pending.length > 0;
     button.disabled = selected.length === 0 || running || computing;
+    const publish = $('#oneClickPublishBtn');
+    if (publish) publish.disabled = button.disabled;
     if (running) {
       button.innerHTML = icon('refresh') + ' 正在生成…';
       button.title = '种子正在生成，请稍候';
@@ -1683,6 +1704,43 @@
     renderTorrentPicker();
   }
 
+  function folderNameFromSelection() {
+    const files = selectedCompleteFiles();
+    if (!files.length) return '';
+    let top = '';
+    for (const file of files) {
+      const parts = fileRelPath(file).split('/').filter(Boolean);
+      if (parts.length < 2) return '';
+      if (!top) top = parts[0];
+      else if (top !== parts[0]) return '';
+    }
+    return top;
+  }
+
+  function defaultTorrentName() {
+    const files = selectedCompleteFiles();
+    if (!files.length) return '';
+    if (files.length === 1) return files[0].name || '';
+    return folderNameFromSelection();
+  }
+
+  function syncTorrentNameFromSelection() {
+    const input = $('#torrentName');
+    if (!input) return;
+    const current = input.value.trim();
+    if (state.torrentNameAuto && current !== state.torrentNameAuto) {
+      state.torrentNameAuto = '';
+    }
+    const detected = folderNameFromSelection();
+    if (detected && (!current || current === state.torrentNameAuto)) {
+      input.value = detected;
+      state.torrentNameAuto = detected;
+    } else if (!detected && state.torrentNameAuto && current === state.torrentNameAuto) {
+      input.value = '';
+      state.torrentNameAuto = '';
+    }
+  }
+
   function renderTorrentPicker() {
     syncTorrentSelection();
     const complete = moduleFiles('make').filter(file => file.complete);
@@ -1732,6 +1790,7 @@
     }
 
     $('#torrentSelectedCount').textContent = state.torrentSelected.size + ' 已选';
+    syncTorrentNameFromSelection();
     updateTorrentButtons();
     updateSelectionUI();
     scheduleEstimate();
@@ -1748,12 +1807,13 @@
     const text = String(input.value || '').trim();
     if (!text || text === '0') return 0;
     const bytes = Number(text);
-    if (!Number.isFinite(bytes) || bytes < 16384 || bytes > 134217728) return NaN;
+    if (!Number.isFinite(bytes) || bytes < 16384 || bytes > 1073741824) return NaN;
     return bytes;
   }
 
   function pieceSizeLabel(bytes) {
     if (!bytes) return '自动（推荐）';
+    if (bytes >= 1073741824) return (bytes / 1073741824) + ' GiB';
     if (bytes >= 1048576) return (bytes / 1048576) + ' MiB';
     return (bytes / 1024) + ' KiB';
   }
@@ -1768,7 +1828,8 @@
     wrap.dataset.value = String(valid);
     const label = $('#torrentPieceLabel', wrap);
     if (label) label.textContent = pieceSizeLabel(valid);
-    $$('.select-option', wrap).forEach(option => {
+    const pop = $('#torrentPiecePop') || wrap;
+    $$('.select-option', pop).forEach(option => {
       const on = Number(option.dataset.value) === valid;
       option.classList.toggle('is-active', on);
       option.setAttribute('aria-selected', on ? 'true' : 'false');
@@ -2823,6 +2884,543 @@
     }
   }
 
+  function updatePublishStep(root, key, status, text) {
+    const item = root.querySelector('[data-step="' + key + '"]');
+    if (!item) return;
+    item.dataset.status = status;
+    const label = item.querySelector('.publish-step-text');
+    if (label && text) label.textContent = text;
+  }
+
+  function openOneClickPublish() {
+    const selected = selectedCompleteFiles();
+    if (!selected.length) {
+      toast('请选择至少一个已上传完成的文件', 'warn');
+      return;
+    }
+    const embed = $('#torrentEmbedEd2k') && $('#torrentEmbedEd2k').checked;
+    const pending = embed ? selected.filter(file => {
+      const status = file.ed2k && file.ed2k.status;
+      return status !== 'done' && status !== 'error';
+    }) : [];
+    if (pending.length) {
+      toast('还有 ' + pending.length + ' 个文件在计算 ED2K，请稍候再试', 'warn');
+      return;
+    }
+    const servers = (state.integrations && state.integrations.qb_servers) || [];
+    const offline = (state.integrations && state.integrations.offline115) || {};
+    const defaultName = $('#torrentName').value.trim() || defaultTorrentName();
+    const total = selected.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    const savedIds = Array.isArray(state.oneClick.qbIds) ? state.oneClick.qbIds : [];
+    const validIds = savedIds.filter(id => servers.some(item => item.id === id));
+    const has115Cookie = !!offline.has_cookie;
+    const push115 = has115Cookie && state.oneClick.push115 !== false;
+    const cidValue = String(state.oneClick.cid || '0').trim() || '0';
+    const cidLabel = cidValue === '0' ? '根目录（0）' : 'CID ' + cidValue;
+    const needs115Setup = !has115Cookie || !!offline.cookie_locked;
+    const pathName = String(state.oneClick.savepath || '').split(/[\\/]/).filter(Boolean).pop();
+    const pathLabel = pathName || '自动路径';
+    const optLabel = (state.oneClick.skipChecking ? '跳过校验' : '校验') + ' · ' + (state.oneClick.start ? '开始' : '暂停');
+
+    openModal(
+      '<div class="settings-head">' +
+        '<div class="settings-heading">' +
+          '<span class="settings-kicker">LINKSEED · 链种工坊</span>' +
+          '<h2>一键发布</h2>' +
+        '</div>' +
+        '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button>' +
+      '</div>' +
+      '<div class="settings-body">' +
+      '<div class="publish-flow" id="publishFlow">' +
+        '<div class="flow-card is-static">' + icon('magnet') +
+          '<strong>选中的种子</strong>' +
+          '<small class="flow-name" title="' + esc(defaultName) + '">' + esc(defaultName || '自动命名') + '</small>' +
+          '<small>' + selected.length + ' 个 · ' + fmtSize(total) + '</small>' +
+        '</div>' +
+        '<span class="flow-arrow">→</span>' +
+        (servers.length
+          ? '<button class="flow-card" id="oneClickQbCard" type="button" aria-haspopup="listbox" aria-expanded="false">' +
+              icon('server') + '<strong>qBittorrent</strong>' +
+              '<small id="oneClickQbLabel">不推送</small><small class="flow-sub">点击选择</small>' +
+            '</button>'
+          : '<div class="flow-card">' + icon('server') +
+              '<strong>qBittorrent</strong><small>未配置</small>' +
+              '<button class="flow-manage" type="button" id="oneClickQbSetup">设置</button>' +
+            '</div>') +
+        '<span class="flow-arrow">→</span>' +
+        '<button class="flow-card" id="oneClickQbOptionsCard" type="button">' + icon('settings') +
+          '<strong>做种设置</strong>' +
+          '<small id="oneClickQbPathValue" title="' + esc(state.oneClick.savepath) + '">' + esc(pathLabel) + '</small>' +
+          '<small id="oneClickQbOptsValue">' + esc(optLabel) + '</small>' +
+        '</button>' +
+        '<span class="flow-arrow">→</span>' +
+        '<div class="flow-card' + (push115 ? '' : ' is-off') + (has115Cookie ? '' : ' is-disabled') + '" id="oneClick115Card" role="button" tabindex="0">' + icon('cloud') +
+          '<strong>115 离线</strong>' +
+          '<small id="oneClick115Value">' + (has115Cookie ? (push115 ? '已开启' : '已关闭') + ' · ' + esc(cidLabel) : '未配置 Cookie') + '</small>' +
+          '<span class="switch-wrap flow-switch"><input type="checkbox" id="oneClickPush115" class="switch"' + (push115 ? ' checked' : '') + (has115Cookie ? '' : ' disabled') + '><span class="switch-track"></span></span>' +
+          (needs115Setup ? '<button class="flow-manage" type="button" id="oneClick115Manage">管理</button>' : '') +
+        '</div>' +
+        '<span class="flow-arrow">→</span>' +
+        '<button class="flow-card flow-start" id="oneClickConfirm" type="button">' + icon('up') +
+          '<strong>开始</strong><small>一键发布</small>' +
+        '</button>' +
+      '</div>' +
+      '<ol class="publish-steps">' +
+        '<li data-step="create" data-status="pending"><span class="publish-step-text">生成种子</span></li>' +
+        '<li data-step="qb" data-status="pending"><span class="publish-step-text">推送 qBittorrent 做种</span></li>' +
+        '<li data-step="115" data-status="pending"><span class="publish-step-text">推送 115 离线</span></li>' +
+      '</ol>' +
+      '</div>',
+      root => {
+        const pushToggle = $('#oneClickPush115', root);
+        const pushValue = $('#oneClick115Value', root);
+        const card115 = $('#oneClick115Card', root);
+        const flow = $('#publishFlow', root);
+        const button = $('#oneClickConfirm', root);
+        const startTitle = button ? button.querySelector('strong') : null;
+        const startSub = button ? button.querySelector('small') : null;
+
+        let popPush = null;
+        const sync115 = () => {
+          const cid = String(state.oneClick.cid || '0').trim() || '0';
+          const label = cid === '0' ? '根目录（0）' : 'CID ' + cid;
+          if (!has115Cookie) pushToggle.checked = false;
+          pushToggle.disabled = !has115Cookie;
+          if (pushValue) {
+            pushValue.textContent = has115Cookie
+              ? (pushToggle.checked ? '已开启' : '已关闭') + ' · ' + label
+              : '未配置 Cookie';
+            pushValue.title = has115Cookie
+              ? '115 保存目录：' + label + '（0 为根目录）'
+              : '请先在「推送服务」中设置 115 Cookie';
+          }
+          if (card115) {
+            card115.classList.toggle('is-off', !pushToggle.checked);
+            card115.classList.toggle('is-disabled', !has115Cookie);
+          }
+          if (popPush) {
+            popPush.disabled = !has115Cookie;
+            if (popPush.checked !== pushToggle.checked) popPush.checked = pushToggle.checked;
+          }
+        };
+        const persist115 = () => {
+          if (!has115Cookie) return;
+          state.oneClick.push115 = pushToggle.checked;
+          savePrefs({ oneclick_push115: pushToggle.checked });
+        };
+        pushToggle.addEventListener('change', () => { sync115(); persist115(); });
+        sync115();
+
+        if (card115) {
+          const pop = document.createElement('div');
+          pop.className = 'select-pop qb-multi-pop qb-options-pop qb-cid-pop';
+          pop.innerHTML =
+            '<label class="switch-field"><span>推送 115 离线</span>' +
+              '<span class="switch-wrap"><input type="checkbox" id="oneClickCidPush" class="switch"' + (pushToggle.checked ? ' checked' : '') + (has115Cookie ? '' : ' disabled') + '><span class="switch-track"></span></span></label>' +
+            '<label class="field"><span>保存目录 CID</span>' +
+              '<input type="text" id="oneClickCid" value="' + esc(String(state.oneClick.cid || '0').trim() || '0') + '" placeholder="0（根目录）" autocomplete="off" inputmode="numeric"></label>' +
+            '<p class="field-hint">' + (has115Cookie ? 'CID 默认为 0，即根目录' : '请先在「推送服务」设置 115 Cookie') + '</p>';
+          document.body.appendChild(pop);
+          pop.hidden = true;
+          popPush = $('#oneClickCidPush', pop);
+          const cidInput = $('#oneClickCid', pop);
+          const position = () => {
+            const rect = card115.getBoundingClientRect();
+            const width = Math.max(Math.round(rect.width), 272);
+            const left = Math.min(Math.round(rect.left), window.innerWidth - width - 12);
+            pop.style.left = Math.max(12, left) + 'px';
+            pop.style.width = width + 'px';
+            pop.style.top = Math.round(rect.bottom + 6) + 'px';
+            pop.style.bottom = 'auto';
+          };
+          const closePop = () => {
+            if (pop.hidden) return;
+            pop.hidden = true;
+            card115.classList.remove('is-open');
+          };
+          const openPop = () => {
+            position();
+            pop.hidden = false;
+            card115.classList.add('is-open');
+            cidInput.value = String(state.oneClick.cid || '0').trim() || '0';
+          };
+          card115.addEventListener('click', event => {
+            if (event.target.closest('input, button')) return;
+            if (!has115Cookie) {
+              openServices(() => openOneClickPublish());
+              return;
+            }
+            if (pop.hidden) openPop();
+            else closePop();
+          });
+          card115.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            if (!has115Cookie) {
+              openServices(() => openOneClickPublish());
+              return;
+            }
+            if (pop.hidden) openPop();
+            else closePop();
+          });
+          pop.addEventListener('click', event => event.stopPropagation());
+          popPush.addEventListener('change', () => {
+            pushToggle.checked = popPush.checked;
+            sync115();
+            persist115();
+          });
+          cidInput.addEventListener('input', () => {
+            state.oneClick.cid = cidInput.value.trim() || '0';
+            sync115();
+            savePrefs({ oneclick_cid: state.oneClick.cid });
+          });
+          document.addEventListener('click', event => {
+            if (card115.contains(event.target) || pop.contains(event.target)) return;
+            closePop();
+          });
+          window.addEventListener('resize', position);
+          document.addEventListener('scroll', () => { if (!pop.hidden) position(); }, true);
+        }
+
+        const qbLabel = $('#oneClickQbLabel', root);
+        const qbCard = $('#oneClickQbCard', root);
+        let selectedQbId = validIds[0] || '';
+
+        const qbPicked = () => servers.find(server => server.id === selectedQbId) || null;
+        const syncQbLabel = () => {
+          if (!qbLabel) return;
+          const picked = qbPicked();
+          qbLabel.textContent = picked ? picked.name : '不推送';
+          qbLabel.title = picked ? picked.name : '';
+        };
+        syncQbLabel();
+
+        if (qbCard && qbLabel) {
+          const pop = document.createElement('div');
+          pop.className = 'select-pop qb-multi-pop';
+          pop.innerHTML =
+            '<button class="select-option' + (selectedQbId ? '' : ' is-active') + '" type="button" data-qb-id="" title="不推送 qBittorrent">' +
+              icon('x') + '<span class="qb-option-name">不推送</span>' +
+              '<svg class="icon qb-check" aria-hidden="true"><use href="#i-check"/></svg>' +
+            '</button>' +
+            servers.map(server =>
+              '<button class="select-option' + (selectedQbId === server.id ? ' is-active' : '') + '" type="button" data-qb-id="' + esc(server.id) + '" title="' + esc(server.name) + '">' +
+                icon('server') + '<span class="qb-option-name">' + esc(server.name) + '</span>' +
+                '<svg class="icon qb-check" aria-hidden="true"><use href="#i-check"/></svg>' +
+              '</button>').join('');
+          document.body.appendChild(pop);
+          pop.hidden = true;
+          const position = () => {
+            const rect = qbCard.getBoundingClientRect();
+            const gap = 6;
+            const below = window.innerHeight - rect.bottom - gap - 12;
+            const above = rect.top - gap - 12;
+            const openUp = below < 160 && above > below;
+            const width = Math.max(Math.round(rect.width), 180);
+            const left = Math.min(Math.round(rect.left), window.innerWidth - width - 12);
+            pop.style.left = Math.max(12, left) + 'px';
+            pop.style.width = width + 'px';
+            pop.style.maxHeight = Math.round(Math.max(120, Math.min(264, openUp ? above : below))) + 'px';
+            if (openUp) {
+              pop.style.top = 'auto';
+              pop.style.bottom = Math.round(window.innerHeight - rect.top + gap) + 'px';
+            } else {
+              pop.style.bottom = 'auto';
+              pop.style.top = Math.round(rect.bottom + gap) + 'px';
+            }
+          };
+          const closePop = () => {
+            if (pop.hidden) return;
+            pop.hidden = true;
+            qbCard.classList.remove('is-open');
+            qbCard.setAttribute('aria-expanded', 'false');
+          };
+          const openPop = () => {
+            position();
+            pop.hidden = false;
+            qbCard.classList.add('is-open');
+            qbCard.setAttribute('aria-expanded', 'true');
+          };
+          qbCard.addEventListener('click', () => {
+            if (pop.hidden) openPop();
+            else closePop();
+          });
+          pop.addEventListener('click', event => {
+            const option = event.target.closest('[data-qb-id]');
+            if (!option) return;
+            selectedQbId = option.dataset.qbId || '';
+            [...pop.querySelectorAll('[data-qb-id]')].forEach(item => {
+              item.classList.toggle('is-active', (item.dataset.qbId || '') === selectedQbId);
+            });
+            state.oneClick.qbIds = selectedQbId ? [selectedQbId] : [];
+            savePrefs({ oneclick_qb_ids: state.oneClick.qbIds });
+            syncQbLabel();
+            closePop();
+          });
+          document.addEventListener('click', event => {
+            if (qbCard.contains(event.target) || pop.contains(event.target)) return;
+            closePop();
+          });
+          window.addEventListener('resize', position);
+          document.addEventListener('scroll', () => { if (!pop.hidden) position(); }, true);
+        }
+
+        const optCard = $('#oneClickQbOptionsCard', root);
+        const pathValue = $('#oneClickQbPathValue', root);
+        const optsValue = $('#oneClickQbOptsValue', root);
+        const syncQbOptions = () => {
+          const name = String(state.oneClick.savepath || '').split(/[\\/]/).filter(Boolean).pop();
+          if (pathValue) {
+            pathValue.textContent = name || '自动路径';
+            pathValue.title = state.oneClick.savepath || '';
+          }
+          if (optsValue) {
+            optsValue.textContent = (state.oneClick.skipChecking ? '跳过校验' : '校验') + ' · ' + (state.oneClick.start ? '开始' : '暂停');
+          }
+        };
+        const persistQbOptions = () => savePrefs({
+          oneclick_qb_savepath: state.oneClick.savepath,
+          oneclick_qb_skip_checking: state.oneClick.skipChecking,
+          oneclick_qb_start: state.oneClick.start
+        });
+        syncQbOptions();
+
+        if (optCard) {
+          const pop = document.createElement('div');
+          pop.className = 'select-pop qb-multi-pop qb-options-pop';
+          pop.innerHTML =
+            '<label class="field"><span>做种路径</span>' +
+              '<input type="text" id="oneClickQbPath" value="' + esc(state.oneClick.savepath) + '" placeholder="留空自动匹配 qB 路径" autocomplete="off"></label>' +
+            '<label class="switch-field"><span>跳过校验</span>' +
+              '<span class="switch-wrap"><input type="checkbox" id="oneClickQbSkip" class="switch"' + (state.oneClick.skipChecking ? ' checked' : '') + '><span class="switch-track"></span></span></label>' +
+            '<label class="switch-field"><span>开始做种</span>' +
+              '<span class="switch-wrap"><input type="checkbox" id="oneClickQbStart" class="switch"' + (state.oneClick.start ? ' checked' : '') + '><span class="switch-track"></span></span></label>';
+          document.body.appendChild(pop);
+          pop.hidden = true;
+          const position = () => {
+            const rect = optCard.getBoundingClientRect();
+            const width = Math.max(Math.round(rect.width), 272);
+            const left = Math.min(Math.round(rect.left), window.innerWidth - width - 12);
+            pop.style.left = Math.max(12, left) + 'px';
+            pop.style.width = width + 'px';
+            pop.style.top = Math.round(rect.bottom + 6) + 'px';
+            pop.style.bottom = 'auto';
+          };
+          const closePop = () => {
+            if (pop.hidden) return;
+            pop.hidden = true;
+            optCard.classList.remove('is-open');
+          };
+          const openPop = () => {
+            position();
+            pop.hidden = false;
+            optCard.classList.add('is-open');
+          };
+          optCard.addEventListener('click', () => {
+            if (pop.hidden) openPop();
+            else closePop();
+          });
+          pop.addEventListener('click', event => event.stopPropagation());
+          $('#oneClickQbPath', pop).addEventListener('input', event => {
+            state.oneClick.savepath = event.target.value.trim();
+            syncQbOptions();
+            persistQbOptions();
+          });
+          $('#oneClickQbSkip', pop).addEventListener('change', event => {
+            state.oneClick.skipChecking = event.target.checked;
+            syncQbOptions();
+            persistQbOptions();
+          });
+          $('#oneClickQbStart', pop).addEventListener('change', event => {
+            state.oneClick.start = event.target.checked;
+            syncQbOptions();
+            persistQbOptions();
+          });
+          document.addEventListener('click', event => {
+            if (optCard.contains(event.target) || pop.contains(event.target)) return;
+            closePop();
+          });
+          window.addEventListener('resize', position);
+          document.addEventListener('scroll', () => { if (!pop.hidden) position(); }, true);
+        }
+
+        const setupButton = $('#oneClickQbSetup', root);
+        if (setupButton) setupButton.addEventListener('click', () => openServices(() => openOneClickPublish()));
+        const manage115 = $('#oneClick115Manage', root);
+        if (manage115) manage115.addEventListener('click', event => {
+          event.stopPropagation();
+          if (has115Cookie) {
+            state.oneClick.push115 = pushToggle.checked;
+            savePrefs({ oneclick_push115: pushToggle.checked });
+          }
+          openServices(() => openOneClickPublish());
+        });
+
+        let job = null;
+        let pushDone = false;
+        let finished = false;
+        let lastQbFailures = [];
+        const qbPushed = new Set();
+
+        button.addEventListener('click', async () => {
+          if (finished) {
+            closeModal();
+            return;
+          }
+          const name = $('#torrentName').value.trim() || defaultTorrentName();
+          const piece = pieceSizeValue();
+          if (Number.isNaN(piece)) {
+            toast('分块大小无效，请重新选择固定档位', 'warn');
+            return;
+          }
+          if (pushToggle.checked) {
+            if (!offline.has_cookie) {
+              toast('还没有配置 115 Cookie，请先在「推送服务」中设置', 'warn');
+              openServices(() => openOneClickPublish());
+              return;
+            }
+            if (offline.cookie_locked) {
+              toast('115 Cookie 已锁定，请先在「推送服务」中输入密码解锁', 'warn');
+              openServices(() => openOneClickPublish());
+              return;
+            }
+          }
+          const pickedQb = qbPicked();
+          const targets = pickedQb ? [pickedQb] : [];
+          const saveCid = String(state.oneClick.cid || '0').trim() || '0';
+          state.oneClick.qbIds = selectedQbId ? [selectedQbId] : [];
+          if (has115Cookie) state.oneClick.push115 = pushToggle.checked;
+          state.oneClick.cid = saveCid;
+          savePrefs({
+            oneclick_qb_ids: state.oneClick.qbIds,
+            oneclick_qb_savepath: state.oneClick.savepath,
+            oneclick_qb_skip_checking: state.oneClick.skipChecking,
+            oneclick_qb_start: state.oneClick.start,
+            oneclick_push115: state.oneClick.push115,
+            oneclick_cid: saveCid
+          });
+
+          button.disabled = true;
+          if (flow) flow.classList.add('is-busy');
+          if (startTitle) startTitle.textContent = '发布中…';
+          if (startSub) startSub.textContent = '请稍候';
+          try {
+            if (!job) {
+              updatePublishStep(root, 'create', 'running', '生成种子中…');
+              const trackersText = $('#torrentTrackers').value.trim();
+              const created = await api('/api/torrent/create', {
+                method: 'POST',
+                body: {
+                  ids: selected.map(file => file.id),
+                  name: name,
+                  trackers: trackersText ? trackersText.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean) : [],
+                  piece_size: piece,
+                  private: $('#torrentPrivate').checked,
+                  embed_ed2k: embed,
+                  comment: $('#torrentComment').value.trim()
+                }
+              });
+              state.torrentJobId = created.job_id;
+              state.lastJobStatus = '';
+              state.torrentJobSig = '';
+              localStorage.setItem(LS.lastJob, created.job_id);
+              savePrefs({ last_torrent_job: created.job_id });
+              job = await waitTorrentJob(created.job_id, 600000);
+              const resolvedName = (job.result && job.result.name) || name;
+              $('#torrentName').value = resolvedName;
+              state.torrentNameAuto = '';
+              updatePublishStep(root, 'create', 'done', '种子已生成：' + ((job.result && job.result.file_name) || resolvedName));
+              await refresh();
+              renderTorrentJob();
+            }
+            if (targets.length) {
+              const failures = [];
+              for (let i = 0; i < targets.length; i++) {
+                const server = targets[i];
+                if (qbPushed.has(server.id)) continue;
+                updatePublishStep(root, 'qb', 'running', '推送 qB (' + (i + 1) + '/' + targets.length + ')：' + server.name + '…');
+                try {
+                  let savepath = String(state.oneClick.savepath || '').trim();
+                  if (!savepath) {
+                    const prep = await api('/api/qb/prepare', {
+                      method: 'POST',
+                      body: { job_id: job.id, server_id: server.id }
+                    });
+                    savepath = String(prep.savepath || '').trim();
+                    if (!savepath) {
+                      throw new Error('未能确定保存路径' + (prep.mapping_error ? '：' + prep.mapping_error : ''));
+                    }
+                  }
+                  await api('/api/qb/push', {
+                    method: 'POST',
+                    body: {
+                      job_id: job.id,
+                      server_id: server.id,
+                      savepath: savepath,
+                      skip_checking: state.oneClick.skipChecking,
+                      paused: !state.oneClick.start
+                    }
+                  });
+                  qbPushed.add(server.id);
+                } catch (err) {
+                  failures.push(server.name + '：' + err.message);
+                }
+              }
+              lastQbFailures = failures;
+              if (failures.length) {
+                updatePublishStep(root, 'qb', 'error', 'qB 成功 ' + qbPushed.size + '，失败 ' + failures.length);
+              } else {
+                updatePublishStep(root, 'qb', 'done', '已推送到 ' + qbPushed.size + ' 个 qBittorrent');
+              }
+            } else {
+              updatePublishStep(root, 'qb', 'skip', '已跳过 qBittorrent');
+              lastQbFailures = [];
+            }
+            if (pushToggle.checked && !pushDone) {
+              updatePublishStep(root, '115', 'running', '正在提交 115 离线…');
+              const result = await api('/api/115/push', {
+                method: 'POST',
+                body: { job_id: job.id, save_cid: saveCid }
+              });
+              pushDone = true;
+              updatePublishStep(root, '115', 'done',
+                '115 已提交：成功 ' + (result.submitted || 0) + '，重复 ' + (result.duplicate || 0) + '，失败 ' + (result.failed || 0));
+            } else if (!pushToggle.checked) {
+              updatePublishStep(root, '115', 'skip', '已跳过 115 离线');
+            }
+            finished = true;
+            button.disabled = false;
+            button.classList.add('is-done');
+            if (flow) flow.classList.remove('is-busy');
+            if (startTitle) startTitle.textContent = '完成';
+            if (startSub) startSub.textContent = '点击关闭';
+            if (lastQbFailures.length) {
+              toast('发布完成，' + lastQbFailures.length + ' 个 qB 推送失败：' + lastQbFailures[0], 'warn');
+            } else {
+              toast('一键发布完成', 'ok');
+            }
+            await refresh();
+            renderTorrentJob();
+          } catch (err) {
+            const running = root.querySelector('.publish-step[data-status="running"]');
+            if (running) {
+              running.dataset.status = 'error';
+              const label = running.querySelector('.publish-step-text');
+              if (label) label.textContent = label.textContent.replace(/…$/, '') + '失败';
+            }
+            toast('发布失败：' + err.message, 'error');
+            button.disabled = false;
+            button.classList.remove('is-done');
+            if (flow) flow.classList.remove('is-busy');
+            if (startTitle) startTitle.textContent = job ? '继续' : '重试';
+            if (startSub) startSub.textContent = '点击' + (job ? '继续' : '重试');
+          }
+        });
+      },
+      'settings-modal'
+    );
+  }
+
   function pieceOptionBytes(value) {
     if (value === null || value === undefined || value === '') return 0;
     const text = String(value);
@@ -2898,6 +3496,19 @@
   }
 
 
+  const LOCAL_BUTTON_IDS = [
+    'addFilesBtn', 'addFolderBtn',
+    'makeAddFilesBtn', 'makeAddFolderBtn',
+    'parseAddFilesBtn', 'parseAddFolderBtn'
+  ];
+
+  function applyLocalButtonsPref() {
+    LOCAL_BUTTON_IDS.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !state.showLocalButtons;
+    });
+  }
+
   let prefsPatch = {};
   let prefsTimer = null;
 
@@ -2918,8 +3529,33 @@
     } catch (err) {
       return;
     }
-    if (!data || !data.prefs) return;
+    if (!data || !data.prefs) {
+      applyLocalButtonsPref();
+      return;
+    }
     const prefs = data.prefs;
+    if (typeof prefs.show_local_buttons === 'boolean') {
+      state.showLocalButtons = prefs.show_local_buttons;
+    }
+    if (Array.isArray(prefs.oneclick_qb_ids)) {
+      state.oneClick.qbIds = prefs.oneclick_qb_ids;
+    }
+    if (typeof prefs.oneclick_qb_savepath === 'string') {
+      state.oneClick.savepath = prefs.oneclick_qb_savepath;
+    }
+    if (typeof prefs.oneclick_qb_skip_checking === 'boolean') {
+      state.oneClick.skipChecking = prefs.oneclick_qb_skip_checking;
+    }
+    if (typeof prefs.oneclick_qb_start === 'boolean') {
+      state.oneClick.start = prefs.oneclick_qb_start;
+    }
+    if (typeof prefs.oneclick_push115 === 'boolean') {
+      state.oneClick.push115 = prefs.oneclick_push115;
+    }
+    if (typeof prefs.oneclick_cid === 'string') {
+      state.oneClick.cid = prefs.oneclick_cid || '0';
+    }
+    applyLocalButtonsPref();
     if (data.stored) {
       applyTheme(prefs.theme || 'system', true);
       if (typeof prefs.browse_dir === 'string') saveJSON(LS.browseDir, prefs.browse_dir);
@@ -2949,7 +3585,14 @@
       theme: themeMode(),
       browse_dir: loadJSON(LS.browseDir, ''),
       last_torrent_job: state.torrentJobId || '',
-      imported: state.imported
+      imported: state.imported,
+      show_local_buttons: state.showLocalButtons,
+      oneclick_qb_ids: state.oneClick.qbIds,
+      oneclick_qb_savepath: state.oneClick.savepath,
+      oneclick_qb_skip_checking: state.oneClick.skipChecking,
+      oneclick_qb_start: state.oneClick.start,
+      oneclick_push115: state.oneClick.push115,
+      oneclick_cid: state.oneClick.cid
     });
   }
 
@@ -3058,6 +3701,7 @@
   }
 
   function closeModal() {
+    document.querySelectorAll('.qb-multi-pop').forEach(el => el.remove());
     const root = $('#modalRoot');
     if (!root.children.length) return;
     root.innerHTML = '';
@@ -3072,9 +3716,12 @@
     closeModal();
     lastFocus = document.activeElement;
     const root = $('#modalRoot');
+    const wrapped = !className || className.split(/\s+/).indexOf('settings-modal') === -1;
     root.innerHTML = '<div class="modal-backdrop"><div class="modal' +
       (className ? ' ' + className : '') +
-      '" role="dialog" aria-modal="true">' + html + '</div></div>';
+      '" role="dialog" aria-modal="true">' +
+      (wrapped ? '<div class="modal-scroll">' + html + '</div>' : html) +
+      '</div></div>';
     const backdrop = root.firstElementChild;
     document.body.classList.add('modal-open');
     requestAnimationFrame(() => backdrop.classList.add('is-open'));
@@ -3112,11 +3759,55 @@
     return '未设置';
   }
 
+  const QB_LEGACY_NAME = /^qB(?: \d+)?$/;
+
+  function qbHostLabel(url) {
+    try {
+      const parsed = new URL(String(url || '').trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.host || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function qbAutoName(servers, index) {
+    const host = qbHostLabel(servers[index] && servers[index].url);
+    const base = host ? 'qBittorrent @ ' + host : 'qBittorrent';
+    const taken = new Set();
+    servers.forEach((server, i) => {
+      if (i === index) return;
+      const name = String(server.name || '').trim();
+      if (name) taken.add(name);
+    });
+    if (!taken.has(base)) return base;
+    let serial = 2;
+    while (taken.has(base + ' ' + serial)) serial += 1;
+    return base + ' ' + serial;
+  }
+
+  function isAutoQbName(name) {
+    return /^qBittorrent(?: @ [^\s]+(?: \d+)?)?$/.test(String(name || '').trim());
+  }
+
+  function migrateQbServerNames(servers) {
+    servers.forEach((server, index) => {
+      const name = String(server.name || '').trim();
+      if (!name || QB_LEGACY_NAME.test(name)) {
+        server.name = qbAutoName(servers, index);
+        server._autoName = true;
+      } else {
+        server.name = name;
+        server._autoName = isAutoQbName(name);
+      }
+    });
+  }
+
   function qbServerRowHtml(server, index) {
     const passwordHint = server.has_password ? '已设置，留空保持不变' : '未设置';
     return '<div class="qb-server">' +
       '<div class="qb-server-head">' +
-        '<input class="qb-server-name" type="text" data-server-index="' + index + '" data-key="name" value="' + esc(server.name || '') + '" placeholder="服务器名称，如 qb下载 / qb做种" maxlength="24" autocomplete="off" title="服务器名称，会显示在种子结果的推送按钮上">' +
+        '<input class="qb-server-name" type="text" data-server-index="' + index + '" data-key="name" value="' + esc(server.name || '') + '" placeholder="服务器名称，如 qBittorrent @ 192.168.1.10:8080" maxlength="64" autocomplete="off" title="服务器名称，会显示在种子结果的推送按钮上；留空或使用默认名时会按地址自动生成">' +
         '<button class="mini-btn" type="button" data-test-server="' + index + '" title="测试与 qBittorrent 的连接">测试</button>' +
         '<button class="mini-btn danger" type="button" data-remove-server="' + index + '" title="删除该服务器">删除</button>' +
       '</div>' +
@@ -3138,19 +3829,18 @@
     '</div>';
   }
 
-  async function openIntegrations() {
+  async function openServices(onSaved) {
     let data;
     try {
       data = await api('/api/integrations');
     } catch (err) {
-      toast('读取设置失败：' + err.message, 'error');
+      toast('读取推送服务失败：' + err.message, 'error');
       return;
     }
     const offline = data.offline115 || {};
-    const trackerText = $('#torrentTrackers').value;
     const servers = (Array.isArray(data.qb_servers) ? data.qb_servers : []).map(server => ({
       id: server.id || '',
-      name: server.name || 'qB',
+      name: server.name || '',
       url: server.url || '',
       username: server.username || '',
       has_password: !!server.has_password,
@@ -3158,29 +3848,17 @@
       local_prefix: server.local_prefix || '',
       remote_prefix: server.remote_prefix || ''
     }));
-
-    const trackersSection =
-      '<section class="settings-section">' +
-        '<div class="settings-title">' +
-          '<div class="settings-title-text"><h3 title="生成种子时写入的 announce 列表，每行一个，支持 udp:// 与 http(s)://">Tracker 服务器</h3></div>' +
-          '<span class="settings-actions">' +
-            '<button class="mini-btn" type="button" id="cfgFetchTrackers" title="从 trackerslist.com 获取公共 Tracker 并合并到列表">获取公共</button>' +
-            '<button class="mini-btn" type="button" id="cfgClearTrackers" title="清空 Tracker 列表">清空</button>' +
-          '</span>' +
-        '</div>' +
-        '<textarea id="cfgTrackers" rows="4" spellcheck="false" title="每行一个 Tracker，支持 udp:// 与 http(s)://，保存后立即生效" placeholder="udp://tracker.opentrackr.org:1337/announce&#10;https://tracker.example.com/announce">' + esc(trackerText) + '</textarea>' +
-      '</section>';
+    migrateQbServerNames(servers);
 
     openModal(
       '<div class="settings-head">' +
         '<div class="settings-heading">' +
           '<span class="settings-kicker">LINKSEED · 链种工坊</span>' +
-          '<h2 title="Tracker、做种服务器与 115 离线，集中在这里管理">设置</h2>' +
+          '<h2 title="qBittorrent 做种服务器与 115 离线推送目标">推送服务</h2>' +
         '</div>' +
-        '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭设置">' + icon('x') + '</button>' +
+        '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭推送服务">' + icon('x') + '</button>' +
       '</div>' +
       '<div class="settings-body">' +
-        trackersSection +
         '<section class="settings-section">' +
           '<div class="settings-title">' +
             '<div class="settings-title-text"><h3 title="可添加多台，按名称区分推送目标；保存路径填 qB 所在机器上的路径">qBittorrent 做种服务器</h3></div>' +
@@ -3218,11 +3896,10 @@
       '</div>' +
       '<div class="settings-foot">' +
         '<button class="btn btn-ghost" type="button" data-act="close" title="取消并关闭">取消</button>' +
-        '<button class="btn btn-primary" type="button" id="saveIntegrationsBtn" title="保存全部设置并立即生效">保存设置</button>' +
+        '<button class="btn btn-primary" type="button" id="saveIntegrationsBtn" title="保存推送服务并立即生效">保存</button>' +
       '</div>',
       root => {
         const list = $('#cfgServerList', root);
-        const trackerArea = $('#cfgTrackers', root);
         const MAX_SERVERS = 10;
 
         function renderServers() {
@@ -3289,23 +3966,35 @@
             return;
           }
           servers.push({
-            id: '', name: 'qB ' + (servers.length + 1), url: '', username: '',
-            has_password: false, password: '', local_prefix: '', remote_prefix: ''
+            id: '', name: '', url: '', username: '',
+            has_password: false, password: '', local_prefix: '', remote_prefix: '',
+            _autoName: true
           });
+          servers[servers.length - 1].name = qbAutoName(servers, servers.length - 1);
           renderServers();
           const inputs = list.querySelectorAll('[data-server-index][data-key="name"]');
           const last = inputs[inputs.length - 1];
           if (last) { last.focus(); last.select(); }
         });
 
-        $('#cfgFetchTrackers', root).addEventListener('click', async () => {
-          $('#torrentTrackers').value = trackerArea.value;
-          await fetchPublicTrackers({ force: true });
-          trackerArea.value = $('#torrentTrackers').value;
+        list.addEventListener('input', event => {
+          const input = event.target.closest('[data-server-index][data-key="name"]');
+          if (!input) return;
+          const server = servers[Number(input.dataset.serverIndex)];
+          if (server) server._autoName = false;
         });
 
-        $('#cfgClearTrackers', root).addEventListener('click', () => {
-          trackerArea.value = '';
+        list.addEventListener('change', event => {
+          const input = event.target.closest('[data-server-index][data-key="url"]');
+          if (!input) return;
+          collectServers();
+          const index = Number(input.dataset.serverIndex);
+          const server = servers[index];
+          if (!server || !server._autoName) return;
+          const name = qbAutoName(servers, index);
+          server.name = name;
+          const nameInput = list.querySelector('[data-server-index="' + index + '"][data-key="name"]');
+          if (nameInput) nameInput.value = name;
         });
 
         const revealButton = $('#cfg115RevealBtn', root);
@@ -3356,7 +4045,7 @@
               toast('115 Cookie 已解锁，本次运行期间有效', 'ok');
               closeModal();
               await loadIntegrations();
-              openIntegrations();
+              openServices(onSaved);
             } catch (err) {
               toast('解锁失败：' + err.message, 'error');
               unlockButton.disabled = false;
@@ -3368,8 +4057,9 @@
         const button = $('#saveIntegrationsBtn', root);
         button.addEventListener('click', async () => {
           collectServers();
-          $('#torrentTrackers').value = trackerArea.value;
-          $('#torrentTrackers').dispatchEvent(new Event('input'));
+          servers.forEach((server, index) => {
+            if (!server.name.trim()) server.name = qbAutoName(servers, index);
+          });
           button.disabled = true;
           button.textContent = '保存中…';
           try {
@@ -3392,14 +4082,74 @@
                 }
               }
             });
-            toast('设置已保存', 'ok');
+            toast('推送服务已保存', 'ok');
             closeModal();
             await loadIntegrations();
+            if (typeof onSaved === 'function') onSaved();
           } catch (err) {
             toast('保存失败：' + err.message, 'error');
             button.disabled = false;
-            button.textContent = '保存设置';
+            button.textContent = '保存';
           }
+        });
+      },
+      'settings-modal'
+    );
+  }
+
+  async function openSettings() {
+    const trackerText = $('#torrentTrackers').value;
+    openModal(
+      '<div class="settings-head">' +
+        '<div class="settings-heading">' +
+          '<span class="settings-kicker">LINKSEED · 链种工坊</span>' +
+          '<h2 title="Tracker 与界面显示设置">设置</h2>' +
+        '</div>' +
+        '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭设置">' + icon('x') + '</button>' +
+      '</div>' +
+      '<div class="settings-body">' +
+        '<section class="settings-section">' +
+          '<div class="settings-title">' +
+            '<div class="settings-title-text"><h3 title="生成种子时写入的 announce 列表，每行一个，支持 udp:// 与 http(s)://">Tracker 服务器</h3></div>' +
+            '<span class="settings-actions">' +
+              '<button class="mini-btn" type="button" id="cfgFetchTrackers" title="从 trackerslist.com 获取公共 Tracker 并合并到列表">获取公共</button>' +
+              '<button class="mini-btn" type="button" id="cfgClearTrackers" title="清空 Tracker 列表">清空</button>' +
+            '</span>' +
+          '</div>' +
+          '<textarea id="cfgTrackers" rows="4" spellcheck="false" title="每行一个 Tracker，支持 udp:// 与 http(s)://，保存后立即生效" placeholder="udp://tracker.opentrackr.org:1337/announce&#10;https://tracker.example.com/announce">' + esc(trackerText) + '</textarea>' +
+        '</section>' +
+        '<section class="settings-section">' +
+          '<div class="settings-title">' +
+            '<div class="settings-title-text"><h3>界面</h3></div>' +
+          '</div>' +
+          '<label class="switch-field" title="关闭后隐藏各页面的「添加文件」「文件夹」本机按钮">' +
+            '<span class="switch-label"><span>本机按钮</span><small>隐藏添加文件 / 文件夹</small></span>' +
+            '<span class="switch-wrap"><input type="checkbox" id="cfgLocalButtons" class="switch"' + (state.showLocalButtons ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+          '</label>' +
+        '</section>' +
+      '</div>' +
+      '<div class="settings-foot">' +
+        '<button class="btn btn-ghost" type="button" data-act="close" title="取消并关闭">取消</button>' +
+        '<button class="btn btn-primary" type="button" id="saveSettingsBtn" title="保存 Tracker 与界面设置">保存设置</button>' +
+      '</div>',
+      root => {
+        const trackerArea = $('#cfgTrackers', root);
+        $('#cfgFetchTrackers', root).addEventListener('click', async () => {
+          $('#torrentTrackers').value = trackerArea.value;
+          await fetchPublicTrackers({ force: true });
+          trackerArea.value = $('#torrentTrackers').value;
+        });
+        $('#cfgClearTrackers', root).addEventListener('click', () => {
+          trackerArea.value = '';
+        });
+        $('#saveSettingsBtn', root).addEventListener('click', () => {
+          state.showLocalButtons = $('#cfgLocalButtons', root).checked;
+          applyLocalButtonsPref();
+          savePrefs({ show_local_buttons: state.showLocalButtons });
+          $('#torrentTrackers').value = trackerArea.value;
+          $('#torrentTrackers').dispatchEvent(new Event('input'));
+          toast('设置已保存', 'ok');
+          closeModal();
         });
       },
       'settings-modal'
@@ -3409,8 +4159,8 @@
   async function openQbPush(job, server) {
     server = server || null;
     if (!server) {
-      toast('请先在设置中添加 qBittorrent 服务器', 'warn');
-      openIntegrations();
+      toast('请先在「推送服务」中添加 qBittorrent 服务器', 'warn');
+      openServices();
       return;
     }
     let prep;
@@ -3487,8 +4237,8 @@
     );
   }
 
-  async function waitTorrentJob(jobId) {
-    const deadline = Date.now() + 60000;
+  async function waitTorrentJob(jobId, timeoutMs) {
+    const deadline = Date.now() + (Number(timeoutMs) || 60000);
     while (Date.now() < deadline) {
       await refresh();
       const job = state.jobs.find(item => item.id === jobId);
@@ -3503,7 +4253,7 @@
     const servers = (state.integrations && state.integrations.qb_servers) || [];
     const server = servers.find(item => item.id === serverId);
     if (!server) {
-      toast('qBittorrent 服务器不存在，请重新打开设置保存后再试', 'warn');
+      toast('qBittorrent 服务器不存在，请重新打开「推送服务」保存后再试', 'warn');
       return;
     }
     const pool = state.selected.size
@@ -3640,9 +4390,9 @@
           '<span class="switch-wrap"><input type="checkbox" id="push115KeepTree" class="switch" checked><span class="switch-track"></span></span>' +
         '</label>' +
         (!online.has_cookie
-          ? '<p class="push-note">尚未设置 115 Cookie，请先在「设置」中粘贴。</p>'
+          ? '<p class="push-note">尚未设置 115 Cookie，请先在「推送服务」中粘贴。</p>'
           : online.cookie_locked
-            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「设置」中输入密码解锁。</p>'
+            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「推送服务」中输入密码解锁。</p>'
             : '') +
       '</div>' +
       '<div class="modal-foot">' +
@@ -3748,9 +4498,9 @@
         '<label class="field" title="可选，留空使用默认云下载目录"><span>保存目录 CID</span>' +
           '<input type="text" id="push115Cid" value="' + esc(online.save_cid || '') + '" placeholder="例如 0" autocomplete="off" title="可选，留空使用默认云下载目录"></label>' +
         (!online.has_cookie
-          ? '<p class="push-note">尚未设置 115 Cookie，请先在「设置」中粘贴。</p>'
+          ? '<p class="push-note">尚未设置 115 Cookie，请先在「推送服务」中粘贴。</p>'
           : online.cookie_locked
-            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「设置」中输入密码解锁。</p>'
+            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「推送服务」中输入密码解锁。</p>'
             : '') +
       '</div>' +
       '<div class="modal-foot">' +
@@ -4076,8 +4826,8 @@
           if (!item) return;
           const servers = qbServers;
           if (!servers.length) {
-            toast('请先在设置中添加 qBittorrent 服务器', 'warn');
-            openIntegrations();
+            toast('请先在「推送服务」中添加 qBittorrent 服务器', 'warn');
+            openServices();
             return;
           }
           if (servers.length === 1) {
@@ -4448,7 +5198,7 @@
 
   async function logout() {
     try {
-      await api('/api/logout', { method: 'POST', body: {} });
+      await api('/api/logout', { method: 'POST' });
     } catch (err) {
 
     }
@@ -4585,8 +5335,10 @@
     });
 
     $('#helpBtn').addEventListener('click', openHelp);
-    $('#settingsBtn').addEventListener('click', openIntegrations);
+    $('#servicesBtn').addEventListener('click', openServices);
+    $('#settingsBtn').addEventListener('click', openSettings);
     $('#push115LinksBtn').addEventListener('click', push115Links);
+    $('#oneClickPublishBtn').addEventListener('click', openOneClickPublish);
     $('#themeBtn').addEventListener('click', cycleTheme);
     $('#importLinkBtn').addEventListener('click', openLinkImport);
     $('#browseServerBtn').addEventListener('click', openServerBrowse);
@@ -4661,18 +5413,20 @@
       event.target.value = '';
       if (!files.length) return;
       const torrents = files.filter(file => /\.torrent$/i.test(file.name));
-      const others = files.filter(file => !/\.torrent$/i.test(file.name));
-      if (others.length) {
-        addItems(others.map(file => ({
-          file: file,
-          relPath: file.webkitRelativePath || file.name
-        })), 'parse');
-      }
       if (torrents.length) {
         parseTorrentFiles(torrents);
       } else {
-        toast('该文件夹内未找到 .torrent 文件，已加入用于匹配的文件', 'info');
+        toast('该文件夹内未找到 .torrent 文件', 'info');
       }
+    });
+
+    $('#parseFileInput').addEventListener('change', event => {
+      const files = Array.from(event.target.files || []);
+      event.target.value = '';
+      if (!files.length) return;
+      const torrents = files.filter(file => /\.torrent$/i.test(file.name));
+      if (torrents.length) parseTorrentFiles(torrents);
+      if (torrents.length !== files.length) toast('只支持 .torrent 种子文件', 'warn');
     });
 
     $('#selectAll').addEventListener('click', event => {
@@ -4705,7 +5459,7 @@
     $('#ed2kSelectionActions').addEventListener('click', event => {
       const setup = event.target.closest('[data-qb-setup]');
       if (setup) {
-        openIntegrations();
+        openServices();
         return;
       }
       const push = event.target.closest('[data-qb-push]');
@@ -4818,7 +5572,7 @@
     $('#makeHistoryBtn').addEventListener('click', openTorrentHistory);
     $('#parseBrowseBtn').addEventListener('click', () => openServerBrowse({ mode: 'torrents' }));
     $('#parseAddFolderBtn').addEventListener('click', () => $('#parseFolderInput').click());
-    $('#parseAddFilesBtn').addEventListener('click', () => fileInput.click());
+    $('#parseAddFilesBtn').addEventListener('click', () => $('#parseFileInput').click());
 
     $('#editPickBtn').addEventListener('click', () => $('#editInput').click());
     $('#editBrowseBtn').addEventListener('click', () => openServerBrowse({
@@ -5150,6 +5904,11 @@
     ['#torrentTrackers', '#torrentName', '#torrentComment'].forEach(selector => {
       $(selector).addEventListener('input', scheduleEstimate);
     });
+    $('#torrentName').addEventListener('input', event => {
+      if (state.torrentNameAuto && event.target.value.trim() !== state.torrentNameAuto) {
+        state.torrentNameAuto = '';
+      }
+    });
 
 
     (function initPieceSelect() {
@@ -5290,7 +6049,7 @@
         const server = ((state.integrations && state.integrations.qb_servers) || [])
           .find(item => item.id === actionButton.dataset.server);
         if (!server) {
-          toast('该 qBittorrent 服务器已不存在，请重新打开设置保存后再试', 'warn');
+          toast('该 qBittorrent 服务器已不存在，请重新打开「推送服务」保存后再试', 'warn');
           return;
         }
         openParseQbPush(server);
@@ -5363,6 +6122,7 @@
     initMarquee();
     initKeyboard();
     renderAll();
+    window.addEventListener('resize', () => requestAnimationFrame(syncSelectionBarCompact));
     loadIntegrations();
     api('/api/auth').then(data => {
       if (data && data.required && data.authed) {

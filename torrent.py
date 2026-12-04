@@ -5,7 +5,8 @@ import re
 import time
 
 MIN_PIECE = 16 * 1024
-MAX_PIECE = 128 * 1024 * 1024
+AUTO_MAX_PIECE = 128 * 1024 * 1024
+MAX_PIECE = 1024 * 1024 * 1024
 
 
 def _load_version():
@@ -137,7 +138,7 @@ def supported_piece_size(value):
 
 def auto_piece_size(total_size):
     piece = MIN_PIECE
-    while piece < MAX_PIECE and total_size // piece > 2048:
+    while piece < AUTO_MAX_PIECE and total_size // piece > 2048:
         piece *= 2
     return piece
 
