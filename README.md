@@ -124,7 +124,7 @@ Windows PowerShell 中挂载路径请使用 `${PWD}/data:/data`。
 docker compose pull && docker compose up -d
 ```
 
-每次推送会同时发布两个标签：`latest` 和版本号（如 `1.2.0`），需要固定版本时使用版本号标签。
+每次推送会发布两个标签：`latest` 和版本号（如 `1.2.0`），需要固定版本时使用版本号标签。
 
 用 `docker run` 部署时，先 `docker rm -f linkseed` 再重新执行原命令。
 
