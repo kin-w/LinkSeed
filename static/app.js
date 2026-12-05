@@ -6465,8 +6465,11 @@
       if (allSelected) state.selected.clear();
       else all.forEach(file => state.selected.add(file.id));
       state.anchorId = null;
-      renderFileList();
-      updateSelectionUI();
+      // 延后到浏览器完成复选框默认动作后再渲染，避免视觉状态被回滚
+      setTimeout(() => {
+        renderFileList();
+        updateSelectionUI();
+      }, 0);
     });
 
     $('#uploadPauseBtn').addEventListener('click', toggleUploadPause);
@@ -6577,8 +6580,12 @@
       if (checkbox) {
         event.preventDefault();
         const next = !state.selected.has(id);
-        if (event.shiftKey) rangeSelect(id, next);
-        else setSelected(id, next);
+        const shift = event.shiftKey;
+        // 延后到浏览器完成复选框默认动作后再渲染，避免勾选状态被回滚
+        setTimeout(() => {
+          if (shift) rangeSelect(id, next);
+          else setSelected(id, next);
+        }, 0);
         return;
       }
       if (!event.target.closest('button, a, label, input')) {
