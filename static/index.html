@@ -26,7 +26,6 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14"/><path d="M10 10v6M14 10v6"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></symbol>
   <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></symbol>
-  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M4 21h16"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
   <symbol id="i-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></symbol>
@@ -38,10 +37,10 @@
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="7" y="5" width="3.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h9M18 6h2M4 12h4M13 12h7M4 18h10M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
-  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 21h16"/></symbol>
   <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
@@ -83,7 +82,8 @@
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" id="importLinkBtn" type="button" title="粘贴 ED2K 链接或磁力链导入"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg>导入链接</button>
-        <button class="btn btn-ghost btn-server" id="browseServerBtn" type="button" title="浏览服务器上的目录并添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-ghost" id="ed2kHistoryBtn" type="button" title="查看已生成的种子与 ED2K 历史"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>历史</button>
+        <button class="btn btn-server" id="browseServerBtn" type="button" title="浏览服务器上的目录并添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-secondary" id="addFolderBtn" type="button" title="添加服务器上的整个文件夹"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
         <button class="btn btn-primary" id="addFilesBtn" type="button" title="从本机上传文件"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
@@ -107,12 +107,15 @@
       </div>
     </div>
 
-    <div class="parse-notice page-notice is-info">
-      <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-      <div>
-        <strong>云端「离线下载」需要对方服务器上已有同一文件</strong>
-        <span>离线能否成功，取决于云端是否已有哈希一致的同一文件；没有就只能等待或失败。本工具不会上传文件到云端。</span>
+    <div class="ed2k-progress" id="ed2kProgress" hidden>
+      <div class="ed2k-progress-head">
+        <span id="ed2kProgressText" title="按文件大小加权的 ED2K 整体计算进度">整体进度 0%</span>
+        <span class="ed2k-progress-meta">
+          <span id="ed2kProgressDetail" class="progress-detail">0 / 0 个文件</span>
+          <span class="ed2k-progress-actions" id="ed2kProgressActions"></span>
+        </span>
       </div>
+      <div class="bar"><span id="ed2kProgressBar" style="width:0%"></span></div>
     </div>
 
     <div class="card" id="filesCard">
@@ -135,7 +138,7 @@
           <button class="tool-btn" id="historyAddAllBtn" type="button" title="把历史中全部文件加入当前列表">全部加入</button>
         </div>
       </div>
-      <p class="history-hint">这些文件在「制作种子」等模块添加过，可直接加入，无需重新上传。</p>
+      <p class="history-hint">这些文件已在其他模块添加，可直接加入，无需重新上传。</p>
       <div class="history-list" id="historyList"></div>
     </div>
 
@@ -151,7 +154,7 @@
       <div class="imported-list" id="importedList"></div>
     </div>
 
-    <p class="footnote">所有文件仅保存在你的服务器上。ED2K 哈希由文件内容计算，修改文件名不会影响哈希值。</p>
+    <p class="footnote">文件只保存在你的服务器上，不会上传云端。ED2K 哈希由文件内容计算，重命名不影响结果。云端「离线下载」需已有相同文件，否则会一直等待或失败。</p>
   </section>
 
   <section class="view" id="view-make" hidden>
@@ -162,10 +165,21 @@
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" id="makeHistoryBtn" type="button" title="查看已生成的种子、磁力链与 ED2K 历史"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>历史</button>
-        <button class="btn btn-ghost btn-server" id="makeBrowseBtn" type="button" title="浏览服务器目录添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-server" id="makeBrowseBtn" type="button" title="浏览服务器目录添加文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-secondary" id="makeAddFolderBtn" type="button" title="从本机选择整个文件夹加入种子"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
         <button class="btn btn-primary" id="makeAddFilesBtn" type="button" title="从本机选择文件加入种子"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
+    </div>
+
+    <div class="ed2k-progress" id="torrentProgress" hidden>
+      <div class="ed2k-progress-head">
+        <span id="torrentProgressText" title="生成种子的整体进度">整体进度 0%</span>
+        <span class="ed2k-progress-meta">
+          <span id="torrentProgressDetail" class="progress-detail">—</span>
+          <span class="ed2k-progress-actions" id="torrentProgressActions"></span>
+        </span>
+      </div>
+      <div class="bar"><span id="torrentProgressBar" style="width:0%"></span></div>
     </div>
 
     <div class="card">
@@ -189,8 +203,8 @@
         <div class="tracker-bar">
           <span class="tracker-label"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>Tracker 服务器</span>
           <span class="count-pill" id="trackerCount">未设置</span>
-          <span class="tracker-status" id="trackerStatus">公开种子可一键填入公共 Tracker</span>
-          <button class="mini-btn" type="button" id="fetchTrackersBtn" title="从 https://trackerslist.com/all.txt 更新公共 Tracker">更新 Tracker</button>
+          <span class="tracker-status" id="trackerStatus">不会自动获取，点击「配置」手动添加</span>
+          <button class="mini-btn" type="button" id="fetchTrackersBtn" title="配置 Tracker 服务器；可在弹窗中手动获取公共 Tracker">配置</button>
         </div>
         <textarea id="torrentTrackers" hidden spellcheck="false"></textarea>
 
@@ -233,7 +247,7 @@
               <span class="switch-track"></span>
             </span>
           </label>
-          <label class="switch-field option-tile" title="开启后生成种子时会自动计算并内嵌所选文件的 ED2K 链接；计算期间生成按钮暂停可用">
+          <label class="switch-field option-tile" title="生成种子时自动计算并内嵌所选文件的 ED2K 链接；计算期间生成按钮暂停">
             <span>内嵌 ED2K</span>
             <span class="switch-wrap">
               <input type="checkbox" id="torrentEmbedEd2k" class="switch" checked>
@@ -242,7 +256,7 @@
           </label>
         </div>
 
-        <div class="picker" title="在下方列表中选择文件或文件夹加入种子，也可以从本机或服务器目录添加">
+        <div class="picker" title="在列表中选择文件加入种子，也可从本机或服务器目录添加">
           <div class="picker-list" id="torrentPicker"></div>
         </div>
 
@@ -257,7 +271,7 @@
           <button class="tool-btn" id="makeHistoryAddAllBtn" type="button" title="把历史中全部文件加入种子文件选择">全部加入</button>
         </div>
       </div>
-      <p class="history-hint">这些文件在「ED2K 链接」等模块添加过，可直接加入，无需重新上传。</p>
+      <p class="history-hint">这些文件已在其他模块添加，可直接加入，无需重新上传。</p>
       <div class="history-list" id="makeHistoryList"></div>
     </div>
   </section>
@@ -269,7 +283,7 @@
         <p>导入 .torrent，按路径与大小匹配已添加文件，再计算对应的 ED2K 链接。</p>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost btn-server" id="parseBrowseBtn" type="button" title="浏览服务器目录，批量选择 .torrent 解析"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-server" id="parseBrowseBtn" type="button" title="浏览服务器目录，批量选择 .torrent 解析"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-secondary" id="parseAddFolderBtn" type="button" title="选择文件夹，仅解析其中的 .torrent 种子文件"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件夹</button>
         <button class="btn btn-primary" id="parseAddFilesBtn" type="button" title="仅选择 .torrent 种子文件进行解析"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加文件</button>
       </div>
@@ -283,8 +297,8 @@
       <div class="parse-notice">
         <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
         <div>
-          <strong>只有本工具生成（勾选「内嵌 ED2K」）的种子才能直接解析出 ED2K</strong>
-          <span>这类种子的元数据里保存了 ED2K 链接，删除原文件后仍可解析。其他来源的种子通常只有 SHA-1 分块哈希，本机必须有原文件才能得到 ED2K。</span>
+          <strong>只有本工具生成并勾选「内嵌 ED2K」的种子，才能直接解析出 ED2K</strong>
+          <span>这类种子已存有 ED2K 链接，删掉原文件也能解析；其他种子只有 SHA-1 分块哈希，本机需有原文件才能算出 ED2K。</span>
         </div>
       </div>
       <div id="torrentImportResult"></div>
@@ -295,10 +309,10 @@
     <div class="page-head">
       <div class="page-title">
         <h1>编辑 BT 种子</h1>
-        <p>载入一个种子可修改名称、注释、来源、私有标记与 Tracker；多个种子仅支持批量修改 Tracker。</p>
+        <p>载入种子可改名称、注释、来源、私有标记和 Tracker；多选时只能批量改 Tracker。</p>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost btn-server" id="editBrowseBtn" type="button" title="浏览服务器目录，载入 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
+        <button class="btn btn-server" id="editBrowseBtn" type="button" title="浏览服务器目录，载入 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>服务器目录</button>
         <button class="btn btn-primary" id="editPickBtn" type="button" title="从本机选择一个或多个 .torrent 文件"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>选择种子</button>
       </div>
     </div>
@@ -310,7 +324,7 @@
       </div>
       <div class="picker">
         <div class="picker-head">
-          <span class="picker-hint" id="editListHint">勾选需要编辑的种子；选中 1 个可完整编辑，多个仅批量改 Tracker</span>
+          <span class="picker-hint" id="editListHint">勾选要编辑的种子；选 1 个可完整编辑，多个仅批量改 Tracker</span>
         </div>
         <div class="picker-list" id="editList"></div>
       </div>
@@ -390,7 +404,7 @@
           <div class="edit-tree-toolbar">
             <button class="mini-btn" type="button" id="editTreeAdd" title="为选中的字典或列表添加子项">添加子项</button>
             <button class="mini-btn danger" type="button" id="editTreeDelete" title="删除选中的节点">删除节点</button>
-            <span class="hint" id="editTreeHint">点击行选中节点；点击值可直接修改，字符串或整数会自动识别</span>
+            <span class="hint" id="editTreeHint">点行选中节点；点值直接修改，自动识别字符串或整数</span>
           </div>
           <div class="edit-tree" id="editTree"></div>
         </div>
@@ -400,7 +414,7 @@
             <pre class="edit-raw-gutter" id="editRawGutter" aria-hidden="true"></pre>
             <textarea id="editRawText" spellcheck="false" title="解码后的种子结构，可直接编辑；二进制字段以 {$b64} 表示"></textarea>
           </div>
-          <p class="hint">这是解码后的原始结构，可直接编辑 JSON 后保存；保存时会重新编码为 .torrent。二进制字段以 <code>{"$b64":"…"}</code> 表示。</p>
+          <p class="hint">这里是解码后的原始结构，可直接编辑 JSON；保存时会重新编码为 .torrent。二进制字段用 <code>{"$b64":"…"}</code> 表示。</p>
         </div>
 
         <div class="import-actions">

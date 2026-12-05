@@ -399,6 +399,20 @@ class TorrentEditTest(unittest.TestCase):
         self.assertEqual(after["info_hash"], before["info_hash"])
         self.assertEqual(after["comment"], "新注释")
 
+    def test_edit_embedded_ed2k_links(self):
+        link = "ed2k://|file|a.mkv|3|0123456789ABCDEF0123456789ABCDEF|/"
+        edited = torrent.edit_torrent(self.data, {
+            "batch": False,
+            "embedded_links": [link],
+        })
+        self.assertIn(b"ed2k-links", edited)
+        self.assertIn(link.encode(), edited)
+        before = torrent.parse_torrent(self.data)
+        after = torrent.parse_torrent(edited)
+        self.assertEqual(after["info_hash"], before["info_hash"])
+        cleared = torrent.edit_torrent(edited, {"batch": False, "embedded_links": []})
+        self.assertNotIn(b"ed2k-links", cleared)
+
     def test_name_change_updates_info_hash(self):
         before = torrent.parse_torrent(self.data)
         edited = torrent.edit_torrent(self.data, {"batch": False, "name": "改名后的种子"})

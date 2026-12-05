@@ -151,6 +151,18 @@ class ApiError(Exception):
         self.extra = extra or {}
 
 
+class HashCancelled(Exception):
+    pass
+
+
+class TorrentCancelled(Exception):
+    pass
+
+
+_ed2k_cancel = set()
+_ed2k_pause = set()
+
+
 def _token_key(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -329,7 +341,7 @@ def _load_index():
             ed2k.setdefault("hash", "")
             ed2k.setdefault("link", "")
             ed2k.setdefault("error", "")
-            if ed2k["status"] in ("running", "queued"):
+            if ed2k["status"] in ("running", "queued", "paused"):
                 ed2k["status"] = "idle"
                 ed2k["progress"] = 0
             name = str(raw.get("name") or "file")
@@ -465,6 +477,7 @@ def _public_job(job):
         "message": job.get("message", ""),
         "error": job.get("error", ""),
         "result": copy.deepcopy(job.get("result")),
+        "source_ids": list(job.get("source_ids") or []),
         "created": job.get("created", 0),
     }
 
@@ -528,6 +541,8 @@ _settings = {
         "last_torrent_job": "",
         "imported": [],
         "show_local_buttons": False,
+        "enabled_tabs": ["ed2k", "make", "parse", "edit"],
+        "txt_name_template": "{name}",
         "oneclick_qb_ids": [],
         "oneclick_qb_savepath": "",
         "oneclick_qb_skip_checking": True,
@@ -590,6 +605,17 @@ def _reencrypt_secret(plaintext, blob, key):
         "ct": _b64e(ciphertext),
         "tag": _b64e(tag),
     }
+
+
+def _decrypt_secret_with_key(blob, key):
+    try:
+        nonce = _b64d(blob["nonce"])
+        ciphertext = _b64d(blob["ct"])
+        tag = _b64d(blob["tag"])
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        return cipher.decrypt_and_verify(ciphertext, tag).decode("utf-8")
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError):
+        raise ApiError("解密失败", 400)
 
 
 def _decrypt_secret(blob, password):
@@ -707,12 +733,33 @@ def _normalize_prefs(raw):
                 "hash": str(item.get("hash") or "")[:64],
                 "link": link[:4096],
             })
+    enabled_tabs = []
+    raw_tabs = data.get("enabled_tabs")
+    if isinstance(raw_tabs, list):
+        for item in raw_tabs:
+            key = str(item or "").strip().lower()
+            if key in ("ed2k", "make", "parse", "edit") and key not in enabled_tabs:
+                enabled_tabs.append(key)
+    if not enabled_tabs:
+        enabled_tabs = ["ed2k", "make", "parse", "edit"]
+    txt_name_template = str(data.get("txt_name_template") or "").strip()[:160]
+    if not txt_name_template:
+        # 兼容旧的固定规则取值
+        legacy_rule = str(data.get("txt_name_rule") or "").strip().lower()
+        if legacy_rule == "name_time":
+            txt_name_template = "{name}-{datetime}"
+        elif legacy_rule == "time_name":
+            txt_name_template = "{datetime}-{name}"
+        else:
+            txt_name_template = "{name}"
     return {
         "theme": theme,
         "browse_dir": browse_dir,
         "last_torrent_job": job_id,
         "imported": imported,
         "show_local_buttons": bool(data.get("show_local_buttons", False)),
+        "enabled_tabs": enabled_tabs,
+        "txt_name_template": txt_name_template,
         "oneclick_qb_ids": [str(item) for item in (data.get("oneclick_qb_ids") or []) if isinstance(item, str)][:10],
         "oneclick_qb_savepath": str(data.get("oneclick_qb_savepath") or "")[:512],
         "oneclick_qb_skip_checking": bool(data.get("oneclick_qb_skip_checking", True)),
@@ -760,9 +807,21 @@ def _load_settings():
             enc = stored.get("cookie_enc")
             if _valid_secret_blob(enc):
                 target["cookie_enc"] = enc
-
                 target["cookie"] = ""
                 target["cookie_key"] = b""
+                raw_key = stored.get("cookie_key")
+                if isinstance(raw_key, str) and raw_key:
+                    try:
+                        key = _b64d(raw_key)
+                    except (ValueError, TypeError):
+                        key = b""
+                    if len(key) == 32:
+                        try:
+                            target["cookie"] = _decrypt_secret_with_key(enc, key)
+                            target["cookie_key"] = key
+                        except ApiError:
+                            target["cookie"] = ""
+                            target["cookie_key"] = b""
             legacy_cookie = stored.get("cookie")
             if isinstance(legacy_cookie, str) and legacy_cookie.strip():
                 target["cookie"] = legacy_cookie.strip()
@@ -782,11 +841,13 @@ def _save_settings():
     with _lock:
         payload = copy.deepcopy(_settings)
         offline = payload["offline115"]
-        offline.pop("cookie_key", None)
+        key = offline.pop("cookie_key", b"")
         encrypted = offline.pop("cookie_enc", None)
         plaintext = offline.pop("cookie", "")
         if encrypted:
             offline["cookie_enc"] = encrypted
+            if isinstance(key, (bytes, bytearray)) and len(key) == 32:
+                offline["cookie_key"] = _b64e(bytes(key))
         elif plaintext:
             offline["cookie"] = plaintext
     try:
@@ -908,6 +969,7 @@ def _unlock_115_integrations(payload):
     with _lock:
         _settings["offline115"]["cookie"] = plaintext
         _settings["offline115"]["cookie_key"] = key
+    _save_settings()
     return _public_integrations()
 
 
@@ -1176,7 +1238,7 @@ def _qb_default_savepath(server, url):
     try:
         opener = _qb_login(url, server.get("username", ""), server.get("password", ""))
         request = urllib.request.Request(
-            url + "/api/v2/app/getPreferences",
+            url + "/api/v2/app/preferences",
             headers={"Referer": url, "User-Agent": "LinkSeed"},
             method="GET",
         )
@@ -1211,6 +1273,15 @@ def _remember_qb_savepath(server_id, savepath):
             _save_settings()
         except ApiError:
             pass
+
+
+def _strip_host_prefix(path):
+    text = str(path or "").strip()
+    if text == "/host":
+        return "/"
+    if text.startswith("/host/"):
+        return text[len("/host"):]
+    return text
 
 
 def _records_savepath(records):
@@ -1526,6 +1597,8 @@ def _queue_hash(file_id, force=False):
         record = _files.get(file_id)
         if not record or not record.get("complete"):
             return False
+        _ed2k_cancel.discard(file_id)
+        _ed2k_pause.discard(file_id)
         status = record["ed2k"].get("status")
         if status in ("queued", "running"):
             return False
@@ -1549,6 +1622,17 @@ def _hash_task(file_id):
         record = _files.get(file_id)
         if not record or not record.get("complete"):
             return
+        if file_id in _ed2k_pause:
+            _ed2k_pause.discard(file_id)
+            _ed2k_cancel.discard(file_id)
+            record["ed2k"].update(status="paused", progress=0, error="")
+            _bump()
+            return
+        if file_id in _ed2k_cancel:
+            _ed2k_cancel.discard(file_id)
+            record["ed2k"].update(status="idle", progress=0, error="")
+            _bump()
+            return
         record["ed2k"]["status"] = "running"
         record["ed2k"]["progress"] = 0
         name = record["name"]
@@ -1559,6 +1643,9 @@ def _hash_task(file_id):
     last_report = [0.0]
 
     def on_progress(done, total):
+        with _lock:
+            if file_id in _ed2k_cancel:
+                raise HashCancelled()
         now = time.time()
         if done < total and now - last_report[0] < 0.35:
             return
@@ -1585,6 +1672,18 @@ def _hash_task(file_id):
                 _register_ed2k_history_locked(current, link)
                 _bump()
                 _save_index_locked()
+    except HashCancelled:
+        with _lock:
+            paused = file_id in _ed2k_pause
+            _ed2k_pause.discard(file_id)
+            _ed2k_cancel.discard(file_id)
+            current = _files.get(file_id)
+            if current:
+                if paused:
+                    current["ed2k"].update(status="paused", progress=0, error="")
+                else:
+                    current["ed2k"].update(status="idle", progress=0, error="")
+                _bump()
     except Exception as exc:
         with _lock:
             current = _files.get(file_id)
@@ -1596,21 +1695,32 @@ def _hash_task(file_id):
                 _save_index_locked()
 
 
-def _set_job_progress(job_id, done, total):
+def _set_job_progress(job_id, done, total, token):
     pct = round((done / total * 100.0) if total else 0.0, 1)
     with _lock:
         job = _jobs.get(job_id)
         if not job:
             return
+        if job.get("token") != token:
+            raise TorrentCancelled()
+        if job.get("cancel"):
+            raise TorrentCancelled()
         if pct >= 100 or pct - job.get("progress", 0) >= 0.5:
             job["progress"] = min(pct, 100)
             _bump()
 
 
-def _torrent_task(job_id, file_ids, options):
+def _torrent_task(job_id, file_ids, options, token):
     with _lock:
         job = _jobs.get(job_id)
-        if not job:
+        if not job or job.get("token") != token:
+            return
+        if job.get("cancel"):
+            if job.get("paused"):
+                job.update(status="paused", message="已暂停生成", cancel=False)
+            else:
+                job.update(status="cancelled", progress=0, message="已停止生成")
+            _bump()
             return
         job.update(status="running", progress=0, message="正在计算分块哈希")
         records = [
@@ -1638,12 +1748,14 @@ def _torrent_task(job_id, file_ids, options):
             private=options.get("private", False),
             comment=options.get("comment", ""),
             embedded_links=embedded,
-            progress=lambda done, total: _set_job_progress(job_id, done, total),
+            progress=lambda done, total: _set_job_progress(job_id, done, total, token),
         )
         result["download"] = "/api/torrent/download/%s" % job_id
+        result["source_ids"] = list(file_ids)
+        result["piece_size_option"] = int(options.get("piece_size") or 0)
         with _lock:
             job = _jobs.get(job_id)
-            if job:
+            if job and job.get("token") == token:
                 job.update(
                     status="done",
                     progress=100,
@@ -1654,10 +1766,24 @@ def _torrent_task(job_id, file_ids, options):
                 _bump()
                 _prune_jobs_locked()
                 _save_index_locked()
+    except TorrentCancelled:
+        with _lock:
+            job = _jobs.get(job_id)
+            if job and job.get("token") == token:
+                if job.get("paused"):
+                    job.update(
+                        status="paused", message="已暂停生成",
+                        error="", cancel=False,
+                    )
+                else:
+                    job.update(
+                        status="cancelled", progress=0, message="已停止生成", error=""
+                    )
+                _bump()
     except Exception as exc:
         with _lock:
             job = _jobs.get(job_id)
-            if job:
+            if job and job.get("token") == token:
                 job.update(status="error", message="生成失败", error=str(exc)[:300])
                 _bump()
 
@@ -1880,9 +2006,13 @@ def _bootstrap():
             fid
             for fid, record in _files.items()
             if record.get("complete")
-            and (not record["ed2k"].get("link") or record["ed2k"].get("status") == "idle")
+            and record["ed2k"].get("status") in ("queued", "running")
         ]
     for fid in pending:
+        with _lock:
+            record = _files.get(fid)
+            if record:
+                record["ed2k"].update(status="idle", progress=0, error="")
         _queue_hash(fid)
 
 
@@ -2181,6 +2311,15 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/ed2k/hash":
             return self._hash_files()
 
+        if method == "POST" and path == "/api/ed2k/cancel":
+            return self._cancel_hash_files()
+
+        if method == "POST" and path == "/api/ed2k/pause":
+            return self._pause_hash_files()
+
+        if method == "POST" and path == "/api/ed2k/resume":
+            return self._resume_hash_files()
+
         if method == "POST" and path == "/api/ed2k/parse":
             payload = self._read_json()
             links = parse_ed2k_text(str(payload.get("text") or ""))
@@ -2220,6 +2359,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "POST" and path == "/api/torrent/create":
             return self._create_torrent()
+
+        if method == "POST" and path == "/api/torrent/stop":
+            return self._stop_torrent()
+
+        if method == "POST" and path == "/api/torrent/pause":
+            return self._pause_torrent()
+
+        if method == "POST" and path == "/api/torrent/resume":
+            return self._resume_torrent()
+
+        if method == "POST" and path == "/api/torrent/refresh":
+            return self._refresh_torrent()
 
         if method == "POST" and path == "/api/torrent/estimate":
             return self._estimate_torrent()
@@ -2422,7 +2573,9 @@ class Handler(BaseHTTPRequestHandler):
                 _save_index_locked()
 
         for file_id in new_ids:
-            _queue_hash(file_id)
+            record = _files.get(file_id)
+            if record and _normalize_module(record.get("module")) == "ed2k":
+                _queue_hash(file_id)
 
         return self._send_json({
             "added": added,
@@ -2503,7 +2656,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 _bump()
                 _save_index_locked()
-                if _files[file_id]["ed2k"].get("status") != "done":
+                if _files[file_id]["ed2k"].get("status") != "done" and module == "ed2k":
                     _queue_hash(file_id)
                 return self._send_json({
                     "id": file_id,
@@ -2612,7 +2765,8 @@ class Handler(BaseHTTPRequestHandler):
             _bump()
             _save_index_locked()
             public = _public_file(record)
-        _queue_hash(file_id)
+        if _normalize_module(record.get("module")) == "ed2k":
+            _queue_hash(file_id)
         return self._send_json({"file": public})
 
     def _get_torrent_options(self):
@@ -2644,8 +2798,9 @@ class Handler(BaseHTTPRequestHandler):
             merged = copy.deepcopy(_settings["prefs"])
             if isinstance(raw, dict):
                 for key in ("theme", "browse_dir", "last_torrent_job", "imported", "show_local_buttons",
-                            "oneclick_qb_ids", "oneclick_qb_savepath", "oneclick_qb_skip_checking",
-                            "oneclick_qb_start", "oneclick_push115", "oneclick_cid"):
+                            "enabled_tabs", "oneclick_qb_ids", "oneclick_qb_savepath",
+                            "oneclick_qb_skip_checking", "oneclick_qb_start", "oneclick_push115",
+                            "oneclick_cid"):
                     if key in raw:
                         merged[key] = raw[key]
             _settings["prefs"] = _normalize_prefs(merged)
@@ -2766,6 +2921,12 @@ class Handler(BaseHTTPRequestHandler):
                 if MAX_FILES and len(_files) >= MAX_FILES:
                     raise ApiError("文件数量已达上限（%d）" % MAX_FILES, 413)
                 new_id = uuid.uuid4().hex
+                ed2k_state = copy.deepcopy(record["ed2k"])
+                needs_hash = ed2k_state.get("status") != "done"
+                if needs_hash:
+                    # 源记录可能仍在计算中；复制状态会永远停在 running/queued。
+                    # 重置为 idle 后单独排入哈希，目标模块也能正常完成。
+                    ed2k_state = {"status": "idle", "progress": 0, "hash": "", "link": "", "error": ""}
                 _files[new_id] = {
                     "id": new_id,
                     "name": record["name"],
@@ -2780,10 +2941,10 @@ class Handler(BaseHTTPRequestHandler):
                     "blob": _blob_id(record) if record.get("source") != "server" else "",
                     "module": module,
                     "add_mode": record.get("add_mode") or ("folder" if "/" in str(record.get("rel_path") or "") else "file"),
-                    "ed2k": copy.deepcopy(record["ed2k"]),
+                    "ed2k": ed2k_state,
                 }
                 existing[key] = _files[new_id]
-                if record["ed2k"].get("status") != "done":
+                if needs_hash:
                     new_ids.append(new_id)
                 created += 1
             if created:
@@ -2840,6 +3001,63 @@ class Handler(BaseHTTPRequestHandler):
                 ]
         queued = 0
         for file_id in ids:
+            if _queue_hash(file_id, force=True):
+                queued += 1
+        return self._send_json({"queued": queued})
+
+    def _cancel_hash_files(self):
+        payload = self._read_json()
+        ids = _parse_ids(payload.get("ids"))
+        cancelled = 0
+        with _lock:
+            if not ids:
+                ids = [
+                    file_id
+                    for file_id, record in _files.items()
+                    if (record.get("ed2k") or {}).get("status") in ("queued", "running", "paused")
+                ]
+            for file_id in ids:
+                record = _files.get(file_id)
+                if not record:
+                    continue
+                status = (record.get("ed2k") or {}).get("status")
+                if status not in ("queued", "running", "paused"):
+                    continue
+                _ed2k_pause.discard(file_id)
+                _ed2k_cancel.add(file_id)
+                cancelled += 1
+                if status in ("queued", "paused"):
+                    record["ed2k"].update(status="idle", progress=0, error="")
+            if cancelled:
+                _bump()
+        return self._send_json({"cancelled": cancelled})
+
+    def _pause_hash_files(self):
+        paused = 0
+        with _lock:
+            for file_id, record in _files.items():
+                status = (record.get("ed2k") or {}).get("status")
+                if status not in ("queued", "running"):
+                    continue
+                _ed2k_pause.add(file_id)
+                _ed2k_cancel.add(file_id)
+                paused += 1
+                if status == "queued":
+                    record["ed2k"].update(status="paused", progress=0, error="")
+            if paused:
+                _bump()
+        return self._send_json({"paused": paused})
+
+    def _resume_hash_files(self):
+        with _lock:
+            ids = [
+                file_id
+                for file_id, record in _files.items()
+                if (record.get("ed2k") or {}).get("status") == "paused"
+            ]
+        queued = 0
+        for file_id in ids:
+            _ed2k_pause.discard(file_id)
             if _queue_hash(file_id, force=True):
                 queued += 1
         return self._send_json({"queued": queued})
@@ -2905,31 +3123,58 @@ class Handler(BaseHTTPRequestHandler):
 
     def _prepare_qb(self):
         payload = self._read_json()
-        job = _get_done_job(str(payload.get("job_id") or ""))
+        job_id = str(payload.get("job_id") or "").strip()
+        ids = _parse_ids(payload.get("ids"))
+        job = None
+        result = {}
+        source_ids = []
+        if job_id:
+            job = _get_done_job(job_id)
+            result = job.get("result") or {}
+            source_ids = list(job.get("source_ids") or [])
+        else:
+            if not ids:
+                raise ApiError("未选择文件", 400)
+            source_ids = ids
         server, url = _qb_config(payload.get("server_id"))
 
-        remembered = str(server.get("last_savepath") or "").strip()
+        remembered = _strip_host_prefix(str(server.get("last_savepath") or "").strip())
 
         qb_default = "" if remembered else _qb_default_savepath(server, url)
         records = []
         local_path = ""
-        try:
-            records = _job_source_records(job)
-            local_path = _records_savepath(records)
+        mapping_error = ""
+        savepath = ""
+        if job is not None:
             try:
-                savepath = _map_qb_path(local_path, server)
-                mapping_error = ""
+                records = _job_source_records(job)
+                raw_local = _records_savepath(records)
+                local_path = _strip_host_prefix(raw_local)
+                try:
+                    savepath = _strip_host_prefix(_map_qb_path(raw_local, server))
+                except ApiError as exc:
+                    mapping_error = str(exc)
             except ApiError as exc:
-                savepath = ""
                 mapping_error = str(exc)
-        except ApiError as exc:
-            savepath = ""
-            mapping_error = str(exc)
+        else:
+            with _lock:
+                records = [copy.deepcopy(_files[fid]) for fid in source_ids if fid in _files]
+            try:
+                raw_local = _records_savepath(records) if records else ""
+                local_path = _strip_host_prefix(raw_local)
+                if raw_local:
+                    savepath = _strip_host_prefix(_map_qb_path(raw_local, server))
+            except ApiError as exc:
+                mapping_error = str(exc)
 
-        if remembered:
-            savepath = remembered
+        if job is not None:
+            if remembered:
+                savepath = remembered
+            elif not savepath:
+                savepath = qb_default or str(server.get("remote_prefix") or "").strip() or local_path
         elif not savepath:
-            savepath = qb_default or str(server.get("remote_prefix") or "").strip()
+            # 预览模式（按当前所选文件）：优先使用当前种子映射路径，其次记忆 / qB 默认
+            savepath = remembered or qb_default or str(server.get("remote_prefix") or "").strip() or local_path
         return self._send_json({
             "server_id": server["id"],
             "server_name": server["name"],
@@ -2938,21 +3183,25 @@ class Handler(BaseHTTPRequestHandler):
             "remembered": remembered,
             "mapping_error": mapping_error,
             "local_savepath": local_path,
-            "file_count": job["result"].get("file_count") or len(records),
-            "name": job["result"].get("name") or "",
+            "file_count": result.get("file_count") or len(records),
+            "name": result.get("name") or "",
         })
 
     def _push_qb(self):
         payload = self._read_json()
         job = _get_done_job(str(payload.get("job_id") or ""))
         server, url = _qb_config(payload.get("server_id"))
-        savepath = str(payload.get("savepath") or "").strip()
+        savepath = _strip_host_prefix(str(payload.get("savepath") or "").strip())
         if not savepath:
             try:
                 records = _job_source_records(job)
+                savepath = _strip_host_prefix(_map_qb_path(_records_savepath(records), server))
             except ApiError:
+                savepath = ""
+            if not savepath:
+                savepath = _qb_default_savepath(server, url) or str(server.get("remote_prefix") or "").strip()
+            if not savepath:
                 raise ApiError("请填写 qBittorrent 保存路径后再推送", 400)
-            savepath = _map_qb_path(_records_savepath(records), server)
         skip_checking = bool(payload.get("skip_checking", True))
         paused = bool(payload.get("paused", False))
         torrent_path = os.path.join(TORRENT_DIR, job["id"] + ".torrent")
@@ -2993,7 +3242,7 @@ class Handler(BaseHTTPRequestHandler):
             parse_torrent(torrent_bytes)
         except TorrentError as exc:
             raise ApiError("不是有效的 BT 种子：%s" % exc, 400)
-        savepath = get("savepath").strip()
+        savepath = _strip_host_prefix(get("savepath").strip())
         filename = get("filename").strip() or "upload.torrent"
         filename = os.path.basename(filename.replace("\\", "/")) or "upload.torrent"
         skip_checking = get("skip_checking").lower() in ("1", "true", "yes")
@@ -3071,16 +3320,143 @@ class Handler(BaseHTTPRequestHandler):
             "created": time.time(),
             "total_size": total,
             "source_ids": list(ids),
+            "options": copy.deepcopy(options),
+            "token": 0,
         }
         with _lock:
             _jobs[job_id] = job
             _bump()
-        torrent_pool.submit(_torrent_task, job_id, ids, options)
+        torrent_pool.submit(_torrent_task, job_id, ids, options, 0)
         return self._send_json({
             "job_id": job_id,
             "total_size": total,
             "trackers": options["trackers"],
         })
+
+    def _stop_torrent(self):
+        payload = self._read_json()
+        job_id = str(payload.get("job_id") or "")
+        with _lock:
+            job = _jobs.get(job_id)
+            if not job:
+                raise ApiError("任务不存在", 404)
+            if job.get("status") not in ("queued", "running", "paused"):
+                return self._send_json({"stopped": False, "status": job.get("status")})
+            job["cancel"] = True
+            job["paused"] = False
+            if job.get("status") in ("queued", "paused"):
+                job.update(status="cancelled", progress=0, message="已停止生成")
+            _bump()
+        return self._send_json({"stopped": True, "status": "cancelled"})
+
+    def _pause_torrent(self):
+        payload = self._read_json()
+        job_id = str(payload.get("job_id") or "")
+        with _lock:
+            job = _jobs.get(job_id)
+            if not job:
+                raise ApiError("任务不存在", 404)
+            if job.get("status") not in ("queued", "running"):
+                return self._send_json({"paused": False, "status": job.get("status")})
+            job["cancel"] = True
+            job["paused"] = True
+            if job.get("status") == "queued":
+                job.update(status="paused", message="已暂停生成")
+            _bump()
+        return self._send_json({"paused": True, "status": "paused"})
+
+    def _resume_torrent(self):
+        payload = self._read_json()
+        job_id = str(payload.get("job_id") or "")
+        with _lock:
+            job = _jobs.get(job_id)
+            if not job:
+                raise ApiError("任务不存在", 404)
+            if job.get("status") != "paused":
+                return self._send_json({"resumed": False, "status": job.get("status")})
+            options = copy.deepcopy(job.get("options") or {})
+            ids = list(job.get("source_ids") or [])
+            if not ids:
+                raise ApiError("任务缺少文件列表，请重新生成", 400)
+            token = int(job.get("token") or 0) + 1
+            job.update(
+                status="queued", progress=0, message="等待处理",
+                error="", result=None, cancel=False, paused=False,
+                token=token,
+            )
+            _bump()
+        torrent_pool.submit(_torrent_task, job_id, ids, options, token)
+        return self._send_json({"resumed": True, "status": "queued"})
+
+    def _refresh_torrent(self):
+        payload = self._read_json()
+        job_id = str(payload.get("job_id") or "")
+        with _lock:
+            job = _jobs.get(job_id)
+            if not job or job.get("status") != "done" or not job.get("result"):
+                raise ApiError("种子不存在或尚未生成完成", 404)
+            result = copy.deepcopy(job["result"])
+            source_ids = list(job.get("source_ids") or result.get("source_ids") or [])
+            embedded = []
+            if bool(payload.get("embed_ed2k", True)):
+                for file_id in source_ids:
+                    record = _files.get(file_id)
+                    if not record:
+                        continue
+                    ed2k = record.get("ed2k") or {}
+                    if ed2k.get("status") == "done" and ed2k.get("link"):
+                        embedded.append(ed2k["link"])
+
+        path = os.path.join(TORRENT_DIR, job_id + ".torrent")
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            raise ApiError("种子文件已不存在，请重新生成", 404)
+
+        raw_trackers = payload.get("trackers")
+        if isinstance(raw_trackers, str):
+            raw_trackers = re.split(r"[\r\n,]+", raw_trackers)
+        if not isinstance(raw_trackers, list):
+            raw_trackers = []
+        trackers = normalize_trackers(raw_trackers)
+        if any(str(item).strip() for item in raw_trackers) and not trackers:
+            raise ApiError("Tracker 地址格式无效，请使用 udp:// 或 http(s):// 地址", 400)
+
+        options = {
+            "trackers": trackers,
+            "name": str(payload.get("name") or "").strip()[:200],
+            "comment": str(payload.get("comment") or "").strip()[:1000],
+            "private": bool(result.get("private")),
+            "embedded_links": embedded,
+        }
+        try:
+            encoded = edit_torrent(data, options)
+            parsed = parse_torrent(encoded)
+        except TorrentError as exc:
+            raise ApiError(str(exc), 400)
+
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "wb") as fh:
+            fh.write(encoded)
+        os.replace(tmp_path, path)
+
+        result.update({
+            "name": parsed.get("name") or result.get("name", ""),
+            "file_name": (parsed.get("name") or result.get("name", "")) + ".torrent",
+            "size": len(encoded),
+            "info_hash": parsed.get("info_hash", ""),
+            "trackers": parsed.get("trackers", []),
+            "private": bool(parsed.get("private")),
+            "embedded_count": len(embedded),
+        })
+        with _lock:
+            job = _jobs.get(job_id)
+            if job:
+                job["result"] = result
+                _bump()
+                _save_index_locked()
+        return self._send_json(result)
 
     def _parse_torrent(self, query=None):
         data = self._read_body(MAX_TORRENT_BODY)

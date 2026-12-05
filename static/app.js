@@ -14,6 +14,8 @@
 
   const CHUNK_SIZE = 4 * 1024 * 1024;
   const MAX_PARALLEL_UPLOADS = 2;
+  const TAB_KEYS = ['ed2k', 'make', 'parse', 'edit'];
+  const TAB_LABELS = { ed2k: 'ED2K 链接', make: '制作种子', parse: '解析种子', edit: '编辑种子' };
 
   const storedImported = loadJSON(LS.imported, []);
   let storedLastJob = '';
@@ -57,10 +59,11 @@
     editorEntryKey: '',
     torrentJobSig: '',
     trackerLoading: false,
-    trackerAutoLoaded: false,
     integrations: { qb_servers: [], offline115: {} },
     offlineNotified: false,
     showLocalButtons: false,
+    enabledTabs: TAB_KEYS.slice(),
+    txtNameTemplate: '{name}',
     torrentNameAuto: '',
     oneClick: { qbIds: [], push115: true, cid: '0', savepath: '', skipChecking: true, start: true }
   };
@@ -83,6 +86,7 @@
   const uploadAborters = new Set();
   let pollTimer = null;
   let pollFailures = 0;
+  let refreshInFlight = null;
   let lastFocus = null;
 
 
@@ -113,6 +117,18 @@
 
   function icon(name) {
     return '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  }
+
+  function modalCloseButton() {
+    return '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button>';
+  }
+
+  function setToggleButton(button, label, iconName) {
+    if (!button) return;
+    const labelEl = button.querySelector('span');
+    if (labelEl) labelEl.textContent = label;
+    const use = button.querySelector('use');
+    if (use) use.setAttribute('href', '#i-' + iconName);
   }
 
   function fmtSize(bytes) {
@@ -173,6 +189,189 @@
     const pad = value => String(value).padStart(2, '0');
     return date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) +
       '-' + pad(date.getHours()) + pad(date.getMinutes());
+  }
+
+  const TXT_TEMPLATE_DEFAULT = '{name}';
+  const TXT_SEQ_KEY = 'ed2k.txtSeq.v1';
+  const TXT_TEMPLATE_TOKENS = [
+    { token: '{name}', label: '名称', title: '完整文件名 / 文件夹名，如 示例文件.mp4' },
+    { token: '{date}', label: '日期', title: '年月日，如 20261205' },
+    { token: '{time}', label: '时间', title: '时分秒，如 143005' },
+    { token: '{datetime}', label: '日期时间', title: '年月日时分秒，如 20261205143005' },
+    { token: '{year}', label: '年', title: '四位年份，如 2026' },
+    { token: '{month}', label: '月', title: '两位月份，如 12' },
+    { token: '{day}', label: '日', title: '两位日期，如 05' },
+    { token: '{hour}', label: '时', title: '两位小时，如 14' },
+    { token: '{minute}', label: '分', title: '两位分钟，如 30' },
+    { token: '{second}', label: '秒', title: '两位秒数，如 05' },
+    { token: '{seq}', label: '序号', title: '递增序号，每次导出 +1' }
+  ];
+
+  function safeFileBase(name) {
+    let base = String(name || '').replace(/[/\\:*?"<>|\r\n]+/g, '_').replace(/^\.+/, '').trim();
+    if (!base) base = 'ed2k';
+    return base.slice(0, 120);
+  }
+
+  function txtDateParts() {
+    const date = new Date();
+    const pad = value => String(value).padStart(2, '0');
+    const year = String(date.getFullYear());
+    const month = pad(date.getMonth() + 1);
+    const day = pad(date.getDate());
+    const hour = pad(date.getHours());
+    const minute = pad(date.getMinutes());
+    const second = pad(date.getSeconds());
+    return {
+      year: year, month: month, day: day, hour: hour, minute: minute, second: second,
+      ymd: year + month + day, hms: hour + minute + second
+    };
+  }
+
+  function nextTxtSeq() {
+    let next = 1;
+    try {
+      next = (parseInt(localStorage.getItem(TXT_SEQ_KEY), 10) || 0) + 1;
+      localStorage.setItem(TXT_SEQ_KEY, String(next));
+    } catch (err) {
+      next = Date.now();
+    }
+    return next;
+  }
+
+  function peekTxtSeq() {
+    try {
+      return (parseInt(localStorage.getItem(TXT_SEQ_KEY), 10) || 0) + 1;
+    } catch (err) {
+      return 1;
+    }
+  }
+
+  // 用给定模板与序号值渲染文件名（不做递增）
+  function formatTxtName(template, baseName, seqValue) {
+    const base = safeFileBase(baseName);
+    const parts = txtDateParts();
+    let text = String(template || TXT_TEMPLATE_DEFAULT);
+    if (/\{seq\}/i.test(text)) {
+      text = text.replace(/\{seq\}/gi, String(seqValue));
+    }
+    let name = text
+      .replace(/\{name\}/gi, base)
+      .replace(/\{datetime\}/gi, parts.ymd + parts.hms)
+      .replace(/\{date\}/gi, parts.ymd)
+      .replace(/\{time\}/gi, parts.hms)
+      .replace(/\{year\}/gi, parts.year)
+      .replace(/\{month\}/gi, parts.month)
+      .replace(/\{day\}/gi, parts.day)
+      .replace(/\{hour\}/gi, parts.hour)
+      .replace(/\{minute\}/gi, parts.minute)
+      .replace(/\{second\}/gi, parts.second);
+    name = safeFileBase(name);
+    if (!/\.txt$/i.test(name)) name += '.txt';
+    return name;
+  }
+
+  // 按用户自定义模板生成 TXT 文件名
+  function txtExportName(baseName) {
+    const template = String(state.txtNameTemplate || TXT_TEMPLATE_DEFAULT);
+    const seq = /\{seq\}/i.test(template) ? nextTxtSeq() : peekTxtSeq();
+    return formatTxtName(template, baseName, seq);
+  }
+
+  // 设置里的实时预览，不消耗递增序号
+  function txtTemplatePreview(template, baseName) {
+    return formatTxtName(template, baseName || '示例文件.mp4', peekTxtSeq());
+  }
+
+  function txtTokenInfo(key) {
+    return TXT_TEMPLATE_TOKENS.find(item => item.token === '{' + key + '}') || null;
+  }
+
+  function createTplChip(key) {
+    const info = txtTokenInfo(key);
+    const chip = document.createElement('span');
+    chip.className = 'tpl-chip';
+    chip.setAttribute('contenteditable', 'false');
+    chip.setAttribute('data-tpl-token', key);
+    chip.innerHTML =
+      '<span class="tpl-chip-label">' + esc(info ? info.label : key) + '</span>' +
+      '<button class="tpl-chip-remove" type="button" data-tpl-remove="1" aria-label="移除">' + icon('x') + '</button>';
+    return chip;
+  }
+
+  // 把模板字符串填充为「标签 + 文本」的编辑器内容
+  function seedTplEditor(editor, template) {
+    editor.innerHTML = '';
+    const text = String(template || '');
+    const re = /\{([a-z]+)\}/gi;
+    let last = 0;
+    let match;
+    while ((match = re.exec(text))) {
+      if (match.index > last) editor.appendChild(document.createTextNode(text.slice(last, match.index)));
+      const key = match[1].toLowerCase();
+      if (txtTokenInfo(key)) editor.appendChild(createTplChip(key));
+      else editor.appendChild(document.createTextNode(match[0]));
+      last = re.lastIndex;
+    }
+    if (last < text.length) editor.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // 把编辑器内容还原为模板字符串
+  function serializeTplEditor(editor) {
+    let out = '';
+    (function walk(node) {
+      node.childNodes.forEach(child => {
+        if (child.nodeType === 3) {
+          out += child.textContent;
+        } else if (child.nodeType === 1) {
+          const key = child.getAttribute ? child.getAttribute('data-tpl-token') : '';
+          if (key) out += '{' + key + '}';
+          else if (child.tagName === 'BR') out += ' ';
+          else if (child.classList && child.classList.contains('tpl-chip')) return;
+          else walk(child);
+        }
+      });
+    })(editor);
+    return out.replace(/\u00a0/g, ' ');
+  }
+
+  function insertTplChip(editor, key) {
+    if (!editor) return;
+    const chip = createTplChip(key);
+    const sel = window.getSelection();
+    let range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!range || !editor.contains(range.commonAncestorContainer)) {
+      editor.appendChild(chip);
+    } else {
+      range.deleteContents();
+      range.insertNode(chip);
+    }
+    const after = document.createRange();
+    after.setStartAfter(chip);
+    after.collapse(true);
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(after);
+    }
+    editor.focus();
+  }
+
+  // 从文件列表推断导出文件名：单文件用完整文件名，同一顶层文件夹用文件夹名
+  function exportBaseName(files) {
+    const list = (files || []).filter(Boolean);
+    if (!list.length) return '';
+    const paths = list.map(fileRelPath).filter(Boolean);
+    if (!paths.length) return '';
+    if (list.length === 1) {
+      const parts = paths[0].split('/').filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : '';
+    }
+    const roots = paths.map(item => item.split('/').filter(Boolean)[0] || '');
+    const first = roots[0];
+    if (first && paths.some(item => item.indexOf('/') >= 0) && roots.every(root => root === first)) {
+      return first;
+    }
+    return '';
   }
 
   async function api(path, options) {
@@ -370,24 +569,44 @@
 
 
   async function refresh() {
-    try {
-      const query = state.rev >= 0 ? '?rev=' + encodeURIComponent(String(state.rev)) : '';
-      const data = await api('/api/state' + query);
-      applyState(data);
-      return true;
-    } catch (err) {
-      if (err.status === 401) return false;
-      if (!state.offlineNotified) {
-        state.offlineNotified = true;
-        toast('无法连接服务器，请检查容器是否运行', 'error');
+    if (refreshInFlight) return refreshInFlight;
+    refreshInFlight = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const query = state.rev >= 0 ? '?rev=' + encodeURIComponent(String(state.rev)) : '';
+          const data = await api('/api/state' + query);
+          applyState(data);
+          pollFailures = 0;
+          state.offlineNotified = false;
+          return true;
+        } catch (err) {
+          if (err.status === 401) return false;
+          // 生成期间服务端偶尔短暂繁忙，先重试一次再判定连接中断
+          if (attempt === 0) {
+            await sleepMs(350);
+            continue;
+          }
+          pollFailures += 1;
+          if (pollFailures >= 3 && !state.offlineNotified) {
+            state.offlineNotified = true;
+            toast('连接暂时中断，正在重试…', 'warn');
+          }
+          return false;
+        }
       }
       return false;
+    })();
+    try {
+      return await refreshInFlight;
+    } finally {
+      refreshInFlight = null;
     }
   }
 
   function applyState(data) {
     if (data && data.unchanged) {
       state.jobs = Array.isArray(data.jobs) ? data.jobs : state.jobs;
+      renderSharedProgressPanels();
       if (state.tab === 'make') renderTorrentJob();
       notifyJobStatus();
       return;
@@ -433,8 +652,7 @@
     if (document.hidden) wait = Math.max(wait, 30000);
     if (pollFailures) wait = Math.min(30000, wait * Math.pow(2, Math.min(pollFailures, 4)));
     pollTimer = setTimeout(async () => {
-      const ok = await refresh();
-      pollFailures = ok ? 0 : pollFailures + 1;
+      await refresh();
       schedulePoll();
     }, wait);
   }
@@ -471,6 +689,225 @@
       ? '后台异步计算中'
       : (files.length && done === files.length ? '全部完成' : '后台异步计算');
     $('#fileCount').textContent = files.length + ' 个文件';
+
+    renderSharedProgressPanels();
+  }
+
+  // 统计与进度共用的文件集合：合并 ED2K / 制作种子两个模块，按指纹去重并取最靠前的状态
+  function sharedEd2kFiles() {
+    const rank = { done: 6, running: 5, queued: 4, paused: 3, error: 2, idle: 1 };
+    const map = new Map();
+    state.files.forEach(file => {
+      if (!file.complete) return;
+      const mod = moduleOf(file);
+      if (mod !== 'ed2k' && mod !== 'make') return;
+      const key = file.fingerprint || (file.name + '|' + file.size);
+      const prev = map.get(key);
+      if (!prev || (rank[ed2kStatusOf(file)] || 0) > (rank[ed2kStatusOf(prev)] || 0)) {
+        map.set(key, file);
+      }
+    });
+    return Array.from(map.values());
+  }
+
+  function ed2kProgressModel(files) {
+    const list = files || [];
+    const completeFiles = list.filter(file => file.complete);
+    const totalBytes = completeFiles.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    let progressedBytes = 0;
+    let hashingCount = 0;
+    let pausedCount = 0;
+    let errorCount = 0;
+    completeFiles.forEach(file => {
+      const ed2k = file.ed2k || {};
+      const size = Number(file.size) || 0;
+      if (ed2k.status === 'done') {
+        progressedBytes += size;
+      } else if (ed2k.status === 'error') {
+        progressedBytes += size;
+        errorCount += 1;
+      } else if (ed2k.status === 'running' || ed2k.status === 'queued') {
+        progressedBytes += size * Math.min(100, Math.max(0, Number(ed2k.progress) || 0)) / 100;
+        hashingCount += 1;
+      } else if (ed2k.status === 'paused') {
+        pausedCount += 1;
+      }
+    });
+    const percent = totalBytes ? Math.min(100, Math.round(progressedBytes / totalBytes * 100)) : 0;
+    const finished = completeFiles.filter(file => file.ed2k && file.ed2k.status === 'done').length;
+    return {
+      percent: percent,
+      finished: finished,
+      total: completeFiles.length,
+      hashingCount: hashingCount,
+      pausedCount: pausedCount,
+      errorCount: errorCount,
+      uploading: list.length - completeFiles.length,
+      allDone: !!completeFiles.length && finished === completeFiles.length && !errorCount
+    };
+  }
+
+  function ed2kDetailText(model) {
+    const parts = ['已生成 ' + model.finished + ' / ' + model.total + ' 个文件'];
+    if (model.hashingCount) parts.push(model.hashingCount + ' 个计算中');
+    if (model.pausedCount) parts.push(model.pausedCount + ' 个已暂停');
+    if (model.errorCount) parts.push(model.errorCount + ' 个失败');
+    if (model.uploading) parts.push(model.uploading + ' 个上传中');
+    return parts.join(' · ');
+  }
+
+  function currentTorrentJob() {
+    return state.jobs.find(item => item.id === state.torrentJobId) || null;
+  }
+
+  // 两个功能页共用的进行中任务视图（ED2K 哈希 / 内嵌哈希 / 种子生成）
+  function computeSharedActivity() {
+    if (ed2kPhase) {
+      const files = ed2kPhase.ids.map(id => findFile(id)).filter(Boolean);
+      const percent = Math.round(files.reduce((sum, file) => {
+        return sum + (Number(file.ed2k && file.ed2k.progress) || 0);
+      }, 0) / Math.max(files.length, 1));
+      let paused = 0;
+      let active = 0;
+      files.forEach(file => {
+        const status = ed2kStatusOf(file);
+        if (status === 'paused') paused += 1;
+        else if (status === 'queued' || status === 'running') active += 1;
+      });
+      const isPaused = ed2kPhase.paused || (!active && paused > 0);
+      return {
+        kind: 'ed2k',
+        mode: isPaused ? 'paused' : 'active',
+        percent: percent,
+        text: (isPaused ? 'ED2K 已暂停 ' : '正在计算 ED2K ') + percent + '%',
+        detail: '内嵌 ED2K 需先完成哈希 · ' + files.length + ' 个文件'
+      };
+    }
+    const job = currentTorrentJob();
+    if (job && (job.status === 'queued' || job.status === 'running')) {
+      const percent = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      return {
+        kind: 'torrent',
+        mode: 'active',
+        percent: percent,
+        text: (job.status === 'queued' ? '等待生成 ' : '正在生成种子 ') + percent.toFixed(0) + '%',
+        detail: job.message || '读取文件并计算 SHA-1 分块'
+      };
+    }
+    if (job && job.status === 'paused') {
+      const percent = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      return {
+        kind: 'torrent',
+        mode: 'paused',
+        percent: percent,
+        text: percent > 0 ? '已暂停生成 ' + percent.toFixed(0) + '%' : '已暂停生成',
+        detail: '继续后将重新计算分块哈希'
+      };
+    }
+    const model = ed2kProgressModel(sharedEd2kFiles());
+    if (model.hashingCount || model.pausedCount) {
+      return {
+        kind: 'ed2k',
+        mode: model.hashingCount ? 'active' : 'paused',
+        percent: model.percent,
+        text: model.hashingCount
+          ? '计算 ED2K ' + model.percent + '%'
+          : '已暂停计算 ' + model.percent + '%',
+        detail: ed2kDetailText(model)
+      };
+    }
+    return null;
+  }
+
+  function renderProgressPanel(panel, ids, view) {
+    if (!panel) return;
+    if (!view) {
+      panel.hidden = true;
+      panel.dataset.actionsMode = '';
+      return;
+    }
+    panel.hidden = false;
+    const text = $('#' + ids.text);
+    const detail = $('#' + ids.detail);
+    const bar = $('#' + ids.bar);
+    if (text) text.textContent = view.text;
+    if (detail) detail.textContent = view.detail;
+    if (bar) bar.style.width = Math.round(view.percent) + '%';
+    panel.classList.toggle('is-done', view.mode === 'done');
+
+    const actions = $('#' + ids.actions);
+    if (!actions) return;
+    const isPhase = view.kind === 'ed2k' && !!ed2kPhase;
+    const modeKey = view.kind + ':' + view.mode + (view.kind === 'ed2k' ? (isPhase ? ':phase' : ':hash') : '');
+    if (panel.dataset.actionsMode === modeKey) return;
+    panel.dataset.actionsMode = modeKey;
+    let html = '';
+    if (view.mode === 'active') {
+      html = '<button class="icon-btn small" data-progress-act="pause" type="button" title="暂停">' + icon('pause') + '</button>' +
+        '<button class="icon-btn small danger" data-progress-act="stop" type="button" title="停止">' + icon('x') + '</button>';
+    } else if (view.mode === 'paused') {
+      html = '<button class="icon-btn small" data-progress-act="resume" type="button" title="继续">' + icon('play') + '</button>' +
+        '<button class="icon-btn small danger" data-progress-act="stop" type="button" title="停止">' + icon('x') + '</button>';
+    }
+    actions.innerHTML = html;
+    if (!html) return;
+    const handlers = view.kind === 'torrent'
+      ? { pause: pauseTorrentJob, resume: resumeTorrentJob, stop: stopTorrentJob }
+      : (isPhase
+        ? { pause: pauseEd2kPhase, resume: resumeEd2kPhase, stop: stopEd2kPhase }
+        : { pause: pauseEd2kHashing, resume: resumeEd2kHashing, stop: stopAllEd2kHashing });
+    actions.querySelectorAll('[data-progress-act]').forEach(btn => {
+      const act = btn.getAttribute('data-progress-act');
+      if (handlers[act]) btn.addEventListener('click', handlers[act]);
+    });
+  }
+
+  function renderSharedProgressPanels() {
+    const activity = computeSharedActivity();
+
+    const ed2kPanel = $('#ed2kProgress');
+    if (ed2kPanel) {
+      let view = activity;
+      if (!view && moduleFiles('ed2k').length) {
+        const model = ed2kProgressModel(sharedEd2kFiles());
+        view = {
+          kind: 'ed2k',
+          mode: model.allDone ? 'done' : 'idle',
+          percent: model.allDone ? 100 : model.percent,
+          text: model.allDone ? '全部完成 100%' : '整体进度 ' + model.percent + '%',
+          detail: ed2kDetailText(model)
+        };
+      }
+      renderProgressPanel(ed2kPanel, {
+        text: 'ed2kProgressText', detail: 'ed2kProgressDetail',
+        bar: 'ed2kProgressBar', actions: 'ed2kProgressActions'
+      }, view);
+    }
+
+    const torrentPanel = $('#torrentProgress');
+    if (torrentPanel) {
+      let view = activity;
+      if (!view) {
+        const job = currentTorrentJob();
+        if (job && job.status === 'done') {
+          const result = job.result || {};
+          view = {
+            kind: 'torrent',
+            mode: 'done',
+            percent: 100,
+            text: '已完成 100%',
+            detail: [
+              result.file_count ? result.file_count + ' 个文件' : '',
+              result.total_size ? fmtSize(result.total_size) : ''
+            ].filter(Boolean).join(' · ') || '种子已生成'
+          };
+        }
+      }
+      renderProgressPanel(torrentPanel, {
+        text: 'torrentProgressText', detail: 'torrentProgressDetail',
+        bar: 'torrentProgressBar', actions: 'torrentProgressActions'
+      }, view);
+    }
   }
 
   function fileRelPath(file) {
@@ -660,16 +1097,20 @@
     } else if (ed2k.status === 'running') {
       badgeText = '计算中';
       badgeClass = 'info';
-      detail = ['MD4 哈希 ' + Math.round(ed2k.progress || 0) + '%'];
+      detail = ['计算进度 ' + Math.round(ed2k.progress || 0) + '%'];
       progress = ed2k.progress || 0;
     } else if (ed2k.status === 'queued') {
       badgeText = '排队中';
       badgeClass = 'neutral';
       detail = ['等待哈希计算'];
+    } else if (ed2k.status === 'paused') {
+      badgeText = '已暂停';
+      badgeClass = 'neutral';
+      detail = ['哈希计算已暂停，可继续'];
     } else if (ed2k.status === 'done') {
       badgeText = '已生成';
       badgeClass = 'success';
-      detail = [fmtSize(file.size), 'MD4 ' + String(ed2k.hash || '')];
+      detail = [fmtSize(file.size)];
     } else if (ed2k.status === 'error') {
       badgeText = '计算失败';
       badgeClass = 'danger';
@@ -860,6 +1301,11 @@
       toast(created
         ? '已加入 ' + created + ' 个文件' + (skipped ? '，' + skipped + ' 个已在列表' : '')
         : '这些文件已在当前列表', created ? 'ok' : 'info');
+      if (created && module === 'make') {
+        moduleFiles('make').forEach(file => {
+          if (file.complete) state.torrentSelected.add(file.id);
+        });
+      }
       await refresh();
     } catch (err) {
       toast('加入失败：' + err.message, 'error');
@@ -877,16 +1323,18 @@
     state.lastImportedSig = signature;
 
     $('#importedList').innerHTML = links.map((item, index) =>
-      '<div class="imported-row">' +
-        '<span class="imported-icon">' + icon('link') + '</span>' +
-        '<div class="imported-body">' +
-          '<div class="imported-name">' + esc(item.name) + '</div>' +
-          '<div class="imported-meta meta-chips">' + metaChips([fmtSize(item.size), 'MD4 ' + String(item.hash || '')]) + '</div>' +
-          '<code>' + esc(item.link) + '</code>' +
+      '<div class="file-row imported-row">' +
+        '<div class="imported-icon">' + icon('link') + '</div>' +
+        '<div class="file-body">' +
+          '<div class="file-title"><span class="file-name">' + esc(item.name) + '</span></div>' +
+          '<div class="file-meta-line">' +
+            '<div class="file-meta meta-chips">' + metaChips(['导入的链接', fmtSize(item.size)]) + '</div>' +
+            '<button class="link-chip" type="button" data-import-copy="' + index + '" title="复制链接"><code>' + esc(item.link) + '</code><span class="chip-action">复制</span></button>' +
+          '</div>' +
         '</div>' +
-        '<div class="imported-actions">' +
-          '<button class="icon-btn small" type="button" data-import-copy="' + index + '" title="复制链接" aria-label="复制链接">' + icon('copy') + '</button>' +
-          '<button class="icon-btn small danger" type="button" data-import-remove="' + index + '" title="移除" aria-label="移除">' + icon('trash') + '</button>' +
+        '<div class="file-actions imported-actions">' +
+          '<button class="icon-btn" type="button" data-import-copy="' + index + '" title="复制链接" aria-label="复制链接">' + icon('copy') + '</button>' +
+          '<button class="icon-btn danger" type="button" data-import-remove="' + index + '" title="移除" aria-label="移除">' + icon('trash') + '</button>' +
         '</div>' +
       '</div>'
     ).join('');
@@ -956,9 +1404,7 @@
           : (complete.length ? metaChips([complete.length + ' 个文件']) : '选择文件或文件夹开始')));
       bar.classList.add('show');
       const anySelected = complete.some(file => state.torrentSelected.has(file.id));
-      $('#torrentSelectAllLabel').textContent = anySelected ? '取消' : '全选';
-      const selectAllIcon = $('#torrentSelectAll use');
-      if (selectAllIcon) selectAllIcon.setAttribute('href', anySelected ? '#i-square' : '#i-check-square');
+      setToggleButton($('#torrentSelectAll'), anySelected ? '取消' : '全选', anySelected ? 'square' : 'check-square');
       $('#torrentSelectAll').disabled = complete.length === 0;
       $('#torrentRemoveBtn').disabled = moduleFiles('make').length === 0;
       updateTorrentButtons();
@@ -970,9 +1416,7 @@
       setSelectionLabel(total
         ? metaChips(['已载入 ' + total + ' 个种子', count ? '已选 ' + count + ' 项' : ''])
         : '尚未载入种子');
-      $('#editSelectAllLabel').textContent = count > 0 ? '取消' : '全选';
-      const editSelectIcon = $('#editSelectAll use');
-      if (editSelectIcon) editSelectIcon.setAttribute('href', count > 0 ? '#i-square' : '#i-check-square');
+      setToggleButton($('#editSelectAll'), count > 0 ? '取消' : '全选', count > 0 ? 'square' : 'check-square');
       $('#editSelectAll').disabled = total === 0;
       $('#editSelectNone').disabled = count === 0;
       $('#editRemoveBtn').disabled = total === 0;
@@ -1101,7 +1545,9 @@
       toast('暂无可导出的链接', 'warn');
       return;
     }
-    downloadText(links.join('\r\n') + '\r\n', 'ed2k-links-' + stamp() + '.txt');
+    const doneFiles = moduleFiles('ed2k').filter(file => file.ed2k && file.ed2k.status === 'done' && file.ed2k.link);
+    const base = exportBaseName(doneFiles) || 'ed2k-links';
+    downloadText(links.join('\r\n') + '\r\n', txtExportName(base));
     toast('已导出 ' + links.length + ' 条链接', 'ok');
   }
 
@@ -1120,8 +1566,9 @@
       toast('该文件夹内还没有生成链接', 'warn');
       return;
     }
-    const safeName = String(path).replace(/[/\\:*?"<>|]+/g, '_').slice(0, 60) || 'folder';
-    downloadText(links.join('\r\n') + '\r\n', 'ed2k-' + safeName + '-' + stamp() + '.txt');
+    const parts = String(path).split('/').filter(Boolean);
+    const base = parts.length ? parts[parts.length - 1] : 'folder';
+    downloadText(links.join('\r\n') + '\r\n', txtExportName(base));
     toast('已导出 ' + links.length + ' 条链接', 'ok');
   }
 
@@ -1209,6 +1656,52 @@
     }
   }
 
+
+  async function pauseEd2kHashing() {
+    const wasComputing = !!ed2kPhase;
+    if (ed2kPhase) {
+      ed2kPhase.cancelled = true;
+      ed2kPhase = null;
+      renderTorrentJob();
+      updateTorrentButtons();
+    }
+    try {
+      const result = await api('/api/ed2k/pause', { method: 'POST', body: {} });
+      toast(wasComputing ? '已暂停计算，本次生成已取消' : (result.paused ? '已暂停 ' + result.paused + ' 个文件' : '没有正在计算的文件'), (result.paused || wasComputing) ? 'info' : 'warn');
+      schedulePoll(200);
+      await refresh();
+    } catch (err) {
+      toast('暂停失败：' + err.message, 'error');
+    }
+  }
+
+  async function resumeEd2kHashing() {
+    try {
+      const result = await api('/api/ed2k/resume', { method: 'POST', body: {} });
+      toast(result.queued ? '已继续计算 ' + result.queued + ' 个文件' : '没有已暂停的文件', result.queued ? 'info' : 'warn');
+      schedulePoll(200);
+      await refresh();
+    } catch (err) {
+      toast('继续失败：' + err.message, 'error');
+    }
+  }
+
+  async function stopAllEd2kHashing() {
+    if (ed2kPhase) {
+      ed2kPhase.cancelled = true;
+      ed2kPhase = null;
+      renderTorrentJob();
+      updateTorrentButtons();
+    }
+    try {
+      const result = await api('/api/ed2k/cancel', { method: 'POST', body: {} });
+      toast(result.cancelled ? '已停止计算 ' + result.cancelled + ' 个文件' : '没有正在计算的文件', result.cancelled ? 'info' : 'warn');
+      schedulePoll(200);
+      await refresh();
+    } catch (err) {
+      toast('停止失败：' + err.message, 'error');
+    }
+  }
 
   function resetUploadBatch() {
     uploadBatch.gen += 1;
@@ -1590,69 +2083,205 @@
     if (!same) state.torrentSelected = new Set(ids);
   }
 
-  function isJobRunning() {
-    const job = state.jobs.find(item => item.id === state.torrentJobId);
-    return !!job && (job.status === 'queued' || job.status === 'running');
-  }
-
   function selectedCompleteFiles() {
     return Array.from(state.torrentSelected)
       .map(id => findFile(id))
       .filter(file => file && file.complete);
   }
 
-  let ed2kRequestAt = 0;
-  const ed2kRequested = new Set();
+  let ed2kPhase = null;
 
+  function ed2kStatusOf(file) {
+    return file && file.ed2k ? file.ed2k.status : 'idle';
+  }
 
-  function ensureEd2kComputation() {
+  function sleepMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function computeEd2kForSelection(ids, onProgress) {
     const toggle = $('#torrentEmbedEd2k');
-    if (!toggle || !toggle.checked) return;
-    const missing = selectedCompleteFiles().filter(file => {
-      const status = file.ed2k && file.ed2k.status;
-      return status !== 'done' && status !== 'queued' && status !== 'running' &&
-        status !== 'error' && !ed2kRequested.has(file.id);
+    if (!toggle || !toggle.checked) {
+      if (onProgress) onProgress(100);
+      return true;
+    }
+    const missing = ids.filter(id => {
+      const file = findFile(id);
+      if (!file) return false;
+      const status = ed2kStatusOf(file);
+      return status !== 'done' && status !== 'error';
     });
-    if (!missing.length) return;
-    const now = Date.now();
-    if (now - ed2kRequestAt < 1200) return;
-    ed2kRequestAt = now;
-    missing.forEach(file => ed2kRequested.add(file.id));
-    api('/api/ed2k/hash', { method: 'POST', body: { ids: missing.map(file => file.id) } })
-      .then(() => schedulePoll(300))
-      .catch(() => missing.forEach(file => ed2kRequested.delete(file.id)));
+    if (!missing.length) {
+      if (onProgress) onProgress(100);
+      return true;
+    }
+    ed2kPhase = { ids: missing, cancelled: false, paused: false };
+    renderTorrentJob();
+    updateTorrentButtons();
+    try {
+      await api('/api/ed2k/hash', { method: 'POST', body: { ids: missing } });
+    } catch (err) {
+      ed2kPhase = null;
+      renderTorrentJob();
+      updateTorrentButtons();
+      toast('启动 ED2K 计算失败：' + err.message, 'error');
+      return false;
+    }
+    const started = Date.now();
+    try {
+      while (Date.now() - started < 3600000) {
+        await sleepMs(450);
+        if (!ed2kPhase || ed2kPhase.cancelled) return false;
+        if (ed2kPhase.paused) continue;
+        await refresh();
+        renderTorrentJob();
+        updateTorrentButtons();
+        if (onProgress) {
+          const files = missing.map(id => findFile(id)).filter(Boolean);
+          onProgress(files.reduce((sum, file) => {
+            return sum + (Number(file.ed2k && file.ed2k.progress) || 0);
+          }, 0) / Math.max(files.length, 1));
+        }
+        const active = missing.some(id => {
+          const status = ed2kStatusOf(findFile(id));
+          return status === 'queued' || status === 'running';
+        });
+        if (!active) break;
+      }
+    } finally {
+      ed2kPhase = null;
+      renderTorrentJob();
+      updateTorrentButtons();
+    }
+    if (onProgress) onProgress(100);
+    const failed = missing.filter(id => ed2kStatusOf(findFile(id)) === 'error');
+    if (failed.length) {
+      toast('有 ' + failed.length + ' 个文件 ED2K 计算失败，将跳过内嵌', 'warn');
+    }
+    return true;
+  }
+
+  async function stopEd2kPhase() {
+    if (!ed2kPhase) return;
+    const ids = ed2kPhase.ids.slice();
+    ed2kPhase.cancelled = true;
+    ed2kPhase = null;
+    try {
+      await api('/api/ed2k/cancel', { method: 'POST', body: { ids } });
+    } catch (err) {
+      // 忽略停止请求失败，界面已结束等待
+    }
+    renderTorrentJob();
+    updateTorrentButtons();
+    toast('已停止计算 ED2K', 'info');
+  }
+
+  async function pauseEd2kPhase() {
+    if (!ed2kPhase) return;
+    ed2kPhase.paused = true;
+    try {
+      await api('/api/ed2k/pause', { method: 'POST', body: {} });
+      toast('已暂停计算 ED2K', 'info');
+    } catch (err) {
+      ed2kPhase.paused = false;
+      toast('暂停失败：' + err.message, 'error');
+    }
+    renderTorrentJob();
+    updateTorrentButtons();
+  }
+
+  async function resumeEd2kPhase() {
+    if (!ed2kPhase) return;
+    ed2kPhase.paused = false;
+    try {
+      await api('/api/ed2k/resume', { method: 'POST', body: {} });
+      toast('已继续计算 ED2K', 'info');
+    } catch (err) {
+      toast('继续失败：' + err.message, 'error');
+    }
+    renderTorrentJob();
+    updateTorrentButtons();
+  }
+
+  async function pauseTorrentJob() {
+    const job = state.jobs.find(item => item.id === state.torrentJobId);
+    if (!job) return;
+    try {
+      await api('/api/torrent/pause', { method: 'POST', body: { job_id: job.id } });
+      toast('已暂停生成种子', 'info');
+      // 乐观更新为暂停，界面立即切换；随后由轮询确认后台已停止
+      if (job.status === 'running' || job.status === 'queued') job.status = 'paused';
+      schedulePoll(300);
+      renderTorrentJob();
+      await refresh();
+      renderTorrentJob();
+    } catch (err) {
+      toast('暂停失败：' + err.message, 'error');
+    }
+  }
+
+  async function resumeTorrentJob() {
+    const job = state.jobs.find(item => item.id === state.torrentJobId);
+    if (!job) return;
+    try {
+      let result = await api('/api/torrent/resume', { method: 'POST', body: { job_id: job.id } });
+      // 暂停可能尚未生效（任务仍在运行），稍等后重试，避免“继续”点击无效
+      for (let i = 0; i < 8 && result && result.resumed === false && result.status === 'running'; i++) {
+        await sleepMs(200);
+        result = await api('/api/torrent/resume', { method: 'POST', body: { job_id: job.id } });
+      }
+      if (result && result.resumed === false && result.status === 'paused') {
+        toast('任务尚未暂停完成，请稍后再继续', 'warn');
+        await refresh();
+        renderTorrentJob();
+        return;
+      }
+      toast('已继续生成种子', 'info');
+      schedulePoll(300);
+      await refresh();
+      renderTorrentJob();
+    } catch (err) {
+      toast('继续失败：' + err.message, 'error');
+    }
+  }
+
+  async function stopTorrentJob() {
+    const job = state.jobs.find(item => item.id === state.torrentJobId);
+    if (!job) return;
+    try {
+      await api('/api/torrent/stop', { method: 'POST', body: { job_id: job.id } });
+      toast('已停止生成种子', 'info');
+      await refresh();
+      renderTorrentJob();
+    } catch (err) {
+      toast('停止失败：' + err.message, 'error');
+    }
   }
 
   function updateTorrentButtons() {
     const button = $('#generateTorrentBtn');
     if (!button) return;
-    const running = isJobRunning();
+    const job = state.jobs.find(item => item.id === state.torrentJobId);
+    const jobBusy = !!job && (job.status === 'queued' || job.status === 'running' || job.status === 'paused');
     const embed = $('#torrentEmbedEd2k') && $('#torrentEmbedEd2k').checked;
     const selected = selectedCompleteFiles();
     const pending = embed
       ? selected.filter(file => {
-          const status = file.ed2k && file.ed2k.status;
+          const status = ed2kStatusOf(file);
           return status !== 'done' && status !== 'error';
         })
       : [];
-    const computing = pending.length > 0;
-    button.disabled = selected.length === 0 || running || computing;
+    const computing = !!ed2kPhase || pending.some(file => {
+      const status = ed2kStatusOf(file);
+      return status === 'queued' || status === 'running';
+    });
+    button.disabled = selected.length === 0 || jobBusy || computing;
     const publish = $('#oneClickPublishBtn');
     if (publish) publish.disabled = button.disabled;
-    if (running) {
-      button.innerHTML = icon('refresh') + ' 正在生成…';
-      button.title = '种子正在生成，请稍候';
-    } else if (computing) {
-      const progress = Math.round(pending.reduce((sum, file) => {
-        return sum + (Number(file.ed2k && file.ed2k.progress) || 0);
-      }, 0) / pending.length);
-      button.innerHTML = icon('refresh') + ' 正在计算 ED2K ' + progress + '%…';
-      button.title = '所选文件的 ED2K 计算完成后即可生成种子';
-    } else {
-      button.innerHTML = icon('magnet') + ' 生成 .torrent';
-      button.title = '用所选文件生成 .torrent';
-    }
-    ensureEd2kComputation();
+    button.innerHTML = icon('magnet') + ' 生成 .torrent';
+    button.title = jobBusy
+      ? '种子正在生成，请稍候'
+      : (computing ? '所选文件的 ED2K 计算完成后即可生成种子' : '用所选文件生成 .torrent');
   }
 
   function currentTorrentResult() {
@@ -1974,9 +2603,15 @@
     return magnet;
   }
 
+  function renderTorrentProgress() {
+    renderSharedProgressPanels();
+  }
+
   function renderTorrentJob() {
     const panel = $('#torrentJob');
     if (!panel) return;
+
+    renderTorrentProgress();
 
     const job = state.jobs.find(item => item.id === state.torrentJobId);
     if (!job) {
@@ -1999,15 +2634,12 @@
       return;
     }
     state.torrentJobSig = signature;
-    panel.hidden = false;
 
-    if (job.status === 'queued' || job.status === 'running') {
-      const percent = Math.max(0, Math.min(100, Number(job.progress) || 0));
-      panel.innerHTML =
-        '<div class="job-head"><strong>' + (job.status === 'queued' ? '等待处理' : '正在生成种子') + '</strong><span>' + percent.toFixed(0) + '%</span></div>' +
-        '<div class="bar"><span style="width:' + percent + '%"></span></div>' +
-        '<p class="job-msg">' + esc(job.message || '正在读取文件并计算 SHA-1 分块…') + '</p>';
+    if (job.status === 'queued' || job.status === 'running' || job.status === 'paused') {
+      panel.hidden = true;
+      panel.innerHTML = '';
     } else if (job.status === 'done' && job.result) {
+      panel.hidden = false;
       const result = job.result;
       const trackerText = result.trackers && result.trackers.length
         ? result.trackers.length + ' 个'
@@ -2031,7 +2663,13 @@
           '</div>' +
           torrentTreeHtml(result.files, result.name) +
         '</div>';
+    } else if (job.status === 'cancelled') {
+      panel.hidden = false;
+      panel.innerHTML =
+        '<div class="job-head"><strong>已停止生成</strong></div>' +
+        '<p class="job-msg">已停止当前种子生成，可重新点击「生成 .torrent」。</p>';
     } else {
+      panel.hidden = false;
       panel.innerHTML =
         '<div class="job-head"><strong>生成失败</strong></div>' +
         '<div class="job-error">' + esc(job.error || '未知错误') + '</div>';
@@ -2762,7 +3400,7 @@
         if (!item.file_id || seen.has(item.file_id)) return;
         const file = findFile(item.file_id);
         if (!file || !file.complete) return;
-        if (file.ed2k && ['done', 'running', 'queued'].indexOf(file.ed2k.status) >= 0) return;
+        if (file.ed2k && ['done', 'running', 'queued', 'paused'].indexOf(file.ed2k.status) >= 0) return;
         seen.add(item.file_id);
         ids.push(item.file_id);
       });
@@ -2842,6 +3480,41 @@
     toast('已解析 ' + count + ' 个种子', 'ok');
   }
 
+  function findReusableTorrent(ids, piece, isPrivate) {
+    const job = state.jobs.find(item => item.id === state.torrentJobId);
+    if (!job || job.status !== 'done' || !job.result) return null;
+    const result = job.result;
+    const source = Array.isArray(job.source_ids) && job.source_ids.length
+      ? job.source_ids
+      : (Array.isArray(result.source_ids) ? result.source_ids : []);
+    if (source.length !== ids.length) return null;
+    const set = new Set(source);
+    if (!ids.every(id => set.has(id))) return null;
+    if (Number(result.piece_size_option || 0) !== Number(piece || 0)) return null;
+    if (!!result.private !== !!isPrivate) return null;
+    return job;
+  }
+
+  async function refreshReusableTorrent(job, payload) {
+    const result = await api('/api/torrent/refresh', {
+      method: 'POST',
+      body: {
+        job_id: job.id,
+        trackers: payload.trackers,
+        name: payload.name,
+        comment: payload.comment,
+        embed_ed2k: payload.embed_ed2k
+      }
+    });
+    state.torrentJobId = job.id;
+    state.torrentJobSig = '';
+    localStorage.setItem(LS.lastJob, job.id);
+    savePrefs({ last_torrent_job: job.id });
+    await refresh();
+    renderTorrentJob();
+    return result;
+  }
+
   async function generateTorrent() {
     const ids = Array.from(state.torrentSelected).filter(id => {
       const file = findFile(id);
@@ -2858,18 +3531,38 @@
       return;
     }
     const trackersText = $('#torrentTrackers').value.trim();
-    const payload = {
-      ids: ids,
-      name: $('#torrentName').value.trim(),
-      trackers: trackersText ? trackersText.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean) : [],
-      piece_size: piece,
-      private: $('#torrentPrivate').checked,
-      embed_ed2k: $('#torrentEmbedEd2k').checked,
-      comment: $('#torrentComment').value.trim()
-    };
+    const trackers = trackersText ? trackersText.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean) : [];
+    const embed = $('#torrentEmbedEd2k').checked;
+    const name = $('#torrentName').value.trim();
+    const comment = $('#torrentComment').value.trim();
+
+    const ready = await computeEd2kForSelection(ids);
+    if (!ready) return;
+
+    const reusable = findReusableTorrent(ids, piece, $('#torrentPrivate').checked);
+    if (reusable) {
+      try {
+        await refreshReusableTorrent(reusable, { trackers, name, comment, embed_ed2k: embed });
+        toast('配置未变，已仅更新 Tracker' + (embed ? ' 与内嵌 ED2K' : ''), 'ok');
+      } catch (err) {
+        toast('更新种子失败：' + err.message, 'error');
+      }
+      return;
+    }
 
     try {
-      const result = await api('/api/torrent/create', { method: 'POST', body: payload });
+      const result = await api('/api/torrent/create', {
+        method: 'POST',
+        body: {
+          ids: ids,
+          name: name,
+          trackers: trackers,
+          piece_size: piece,
+          private: $('#torrentPrivate').checked,
+          embed_ed2k: embed,
+          comment: comment
+        }
+      });
       state.torrentJobId = result.job_id;
       state.lastJobStatus = '';
       state.torrentJobSig = '';
@@ -2884,12 +3577,26 @@
     }
   }
 
+  const PUBLISH_PROGRESS = {
+    start: 0, ed2kDone: 10, createStart: 10, createDone: 55,
+    qbStart: 58, qbDone: 80, seedDone: 85, offlineStart: 88, done: 100
+  };
+
   function updatePublishStep(root, key, status, text) {
     const item = root.querySelector('[data-step="' + key + '"]');
     if (!item) return;
     item.dataset.status = status;
     const label = item.querySelector('.publish-step-text');
     if (label && text) label.textContent = text;
+  }
+
+  function setPublishProgress(root, percent) {
+    const button = $('#oneClickConfirm', root);
+    if (!button) return;
+    const value = Math.max(0, Math.min(100, Math.round(percent)));
+    button.style.setProperty('--publish-progress', value + '%');
+    const sub = button.querySelector('small');
+    if (sub) sub.textContent = value + '%';
   }
 
   function openOneClickPublish() {
@@ -2899,14 +3606,6 @@
       return;
     }
     const embed = $('#torrentEmbedEd2k') && $('#torrentEmbedEd2k').checked;
-    const pending = embed ? selected.filter(file => {
-      const status = file.ed2k && file.ed2k.status;
-      return status !== 'done' && status !== 'error';
-    }) : [];
-    if (pending.length) {
-      toast('还有 ' + pending.length + ' 个文件在计算 ED2K，请稍候再试', 'warn');
-      return;
-    }
     const servers = (state.integrations && state.integrations.qb_servers) || [];
     const offline = (state.integrations && state.integrations.offline115) || {};
     const defaultName = $('#torrentName').value.trim() || defaultTorrentName();
@@ -2961,13 +3660,16 @@
           (needs115Setup ? '<button class="flow-manage" type="button" id="oneClick115Manage">管理</button>' : '') +
         '</div>' +
         '<span class="flow-arrow">→</span>' +
-        '<button class="flow-card flow-start" id="oneClickConfirm" type="button">' + icon('up') +
+        '<button class="flow-card flow-start" id="oneClickConfirm" type="button">' +
+          '<span class="publish-wave" aria-hidden="true"></span>' +
+          icon('up') +
           '<strong>开始</strong><small>一键发布</small>' +
         '</button>' +
       '</div>' +
       '<ol class="publish-steps">' +
         '<li data-step="create" data-status="pending"><span class="publish-step-text">生成种子</span></li>' +
-        '<li data-step="qb" data-status="pending"><span class="publish-step-text">推送 qBittorrent 做种</span></li>' +
+        '<li data-step="qb" data-status="pending"><span class="publish-step-text">推送 qBittorrent</span></li>' +
+        '<li data-step="seed" data-status="pending"><span class="publish-step-text">应用做种设置</span></li>' +
         '<li data-step="115" data-status="pending"><span class="publish-step-text">推送 115 离线</span></li>' +
       '</ol>' +
       '</div>',
@@ -2981,6 +3683,9 @@
         const startSub = button ? button.querySelector('small') : null;
 
         let popPush = null;
+        let oneClickAutoPath = '';
+        let oneClickAutoServerId = '';
+        let autoPathSeq = 0;
         const sync115 = () => {
           const cid = String(state.oneClick.cid || '0').trim() || '0';
           const label = cid === '0' ? '根目录（0）' : 'CID ' + cid;
@@ -3155,6 +3860,7 @@
             state.oneClick.qbIds = selectedQbId ? [selectedQbId] : [];
             savePrefs({ oneclick_qb_ids: state.oneClick.qbIds });
             syncQbLabel();
+            refreshAutoPath();
             closePop();
           });
           document.addEventListener('click', event => {
@@ -3168,29 +3874,54 @@
         const optCard = $('#oneClickQbOptionsCard', root);
         const pathValue = $('#oneClickQbPathValue', root);
         const optsValue = $('#oneClickQbOptsValue', root);
+        const resolvedSavePath = () => String(state.oneClick.savepath || '').trim() ||
+          (oneClickAutoServerId === selectedQbId ? oneClickAutoPath : '');
         const syncQbOptions = () => {
-          const name = String(state.oneClick.savepath || '').split(/[\\/]/).filter(Boolean).pop();
+          const path = resolvedSavePath();
           if (pathValue) {
-            pathValue.textContent = name || '自动路径';
-            pathValue.title = state.oneClick.savepath || '';
+            pathValue.textContent = path || '自动路径';
+            pathValue.title = path || '';
           }
           if (optsValue) {
             optsValue.textContent = (state.oneClick.skipChecking ? '跳过校验' : '校验') + ' · ' + (state.oneClick.start ? '开始' : '暂停');
           }
         };
+        function refreshAutoPath() {
+          if (String(state.oneClick.savepath || '').trim() || !selectedQbId || !selected.length) {
+            oneClickAutoPath = '';
+            oneClickAutoServerId = '';
+            syncQbOptions();
+            return;
+          }
+          const seq = ++autoPathSeq;
+          api('/api/qb/prepare', {
+            method: 'POST',
+            body: { ids: selected.map(file => file.id), server_id: selectedQbId }
+          }).then(prep => {
+            if (seq !== autoPathSeq) return;
+            const path = String(prep.savepath || '').trim();
+            if (!path) return;
+            oneClickAutoPath = path;
+            oneClickAutoServerId = selectedQbId;
+            syncQbOptions();
+            const input = $('#oneClickQbPath');
+            if (input && !input.value.trim()) input.placeholder = path;
+          }).catch(() => { });
+        }
         const persistQbOptions = () => savePrefs({
           oneclick_qb_savepath: state.oneClick.savepath,
           oneclick_qb_skip_checking: state.oneClick.skipChecking,
           oneclick_qb_start: state.oneClick.start
         });
         syncQbOptions();
+        refreshAutoPath();
 
         if (optCard) {
           const pop = document.createElement('div');
           pop.className = 'select-pop qb-multi-pop qb-options-pop';
           pop.innerHTML =
             '<label class="field"><span>做种路径</span>' +
-              '<input type="text" id="oneClickQbPath" value="' + esc(state.oneClick.savepath) + '" placeholder="留空自动匹配 qB 路径" autocomplete="off"></label>' +
+              '<input type="text" id="oneClickQbPath" value="' + esc(state.oneClick.savepath) + '" placeholder="留空自动获取当前种子路径" autocomplete="off"></label>' +
             '<label class="switch-field"><span>跳过校验</span>' +
               '<span class="switch-wrap"><input type="checkbox" id="oneClickQbSkip" class="switch"' + (state.oneClick.skipChecking ? ' checked' : '') + '><span class="switch-track"></span></span></label>' +
             '<label class="switch-field"><span>开始做种</span>' +
@@ -3280,7 +4011,7 @@
               return;
             }
             if (offline.cookie_locked) {
-              toast('115 Cookie 已锁定，请先在「推送服务」中输入密码解锁', 'warn');
+              toast('115 Cookie 已锁定，请先在「推送服务」中输入密码解锁一次', 'warn');
               openServices(() => openOneClickPublish());
               return;
             }
@@ -3303,35 +4034,76 @@
           button.disabled = true;
           if (flow) flow.classList.add('is-busy');
           if (startTitle) startTitle.textContent = '发布中…';
-          if (startSub) startSub.textContent = '请稍候';
+          setPublishProgress(root, PUBLISH_PROGRESS.start);
           try {
+            const ed2kReady = await computeEd2kForSelection(selected.map(file => file.id), pct => {
+              setPublishProgress(root, PUBLISH_PROGRESS.start +
+                pct * (PUBLISH_PROGRESS.ed2kDone - PUBLISH_PROGRESS.start) / 100);
+            });
+            if (!ed2kReady) {
+              toast('已停止计算 ED2K', 'info');
+              updatePublishStep(root, 'create', 'pending', '生成种子');
+              setPublishProgress(root, 0);
+              button.disabled = false;
+              if (flow) flow.classList.remove('is-busy');
+              if (startTitle) startTitle.textContent = '开始';
+              if (startSub) startSub.textContent = '一键发布';
+              return;
+            }
+            setPublishProgress(root, PUBLISH_PROGRESS.ed2kDone);
+            const trackersText = $('#torrentTrackers').value.trim();
+            const trackerList = trackersText
+              ? trackersText.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean)
+              : [];
             if (!job) {
-              updatePublishStep(root, 'create', 'running', '生成种子中…');
-              const trackersText = $('#torrentTrackers').value.trim();
-              const created = await api('/api/torrent/create', {
-                method: 'POST',
-                body: {
-                  ids: selected.map(file => file.id),
+              const reusable = findReusableTorrent(
+                selected.map(file => file.id),
+                piece,
+                $('#torrentPrivate').checked
+              );
+              if (reusable) {
+                updatePublishStep(root, 'create', 'running', '配置一致，更新 Tracker 中…');
+                await refreshReusableTorrent(reusable, {
+                  trackers: trackerList,
                   name: name,
-                  trackers: trackersText ? trackersText.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean) : [],
-                  piece_size: piece,
-                  private: $('#torrentPrivate').checked,
-                  embed_ed2k: embed,
-                  comment: $('#torrentComment').value.trim()
-                }
-              });
-              state.torrentJobId = created.job_id;
-              state.lastJobStatus = '';
-              state.torrentJobSig = '';
-              localStorage.setItem(LS.lastJob, created.job_id);
-              savePrefs({ last_torrent_job: created.job_id });
-              job = await waitTorrentJob(created.job_id, 600000);
-              const resolvedName = (job.result && job.result.name) || name;
-              $('#torrentName').value = resolvedName;
-              state.torrentNameAuto = '';
-              updatePublishStep(root, 'create', 'done', '种子已生成：' + ((job.result && job.result.file_name) || resolvedName));
-              await refresh();
-              renderTorrentJob();
+                  comment: $('#torrentComment').value.trim(),
+                  embed_ed2k: embed
+                });
+                job = reusable;
+                updatePublishStep(root, 'create', 'done', '配置未变，已更新 Tracker / 内嵌 ED2K');
+                setPublishProgress(root, PUBLISH_PROGRESS.createDone);
+              } else {
+                updatePublishStep(root, 'create', 'running', '生成种子中…');
+                setPublishProgress(root, PUBLISH_PROGRESS.createStart);
+                const created = await api('/api/torrent/create', {
+                  method: 'POST',
+                  body: {
+                    ids: selected.map(file => file.id),
+                    name: name,
+                    trackers: trackerList,
+                    piece_size: piece,
+                    private: $('#torrentPrivate').checked,
+                    embed_ed2k: embed,
+                    comment: $('#torrentComment').value.trim()
+                  }
+                });
+                state.torrentJobId = created.job_id;
+                state.lastJobStatus = '';
+                state.torrentJobSig = '';
+                localStorage.setItem(LS.lastJob, created.job_id);
+                savePrefs({ last_torrent_job: created.job_id });
+                job = await waitTorrentJob(created.job_id, 600000, pct => {
+                  setPublishProgress(root, PUBLISH_PROGRESS.createStart +
+                    pct * (PUBLISH_PROGRESS.createDone - PUBLISH_PROGRESS.createStart) / 100);
+                });
+                setPublishProgress(root, PUBLISH_PROGRESS.createDone);
+                const resolvedName = (job.result && job.result.name) || name;
+                $('#torrentName').value = resolvedName;
+                state.torrentNameAuto = '';
+                updatePublishStep(root, 'create', 'done', '种子已生成：' + ((job.result && job.result.file_name) || resolvedName));
+                await refresh();
+                renderTorrentJob();
+              }
             }
             if (targets.length) {
               const failures = [];
@@ -3339,8 +4111,11 @@
                 const server = targets[i];
                 if (qbPushed.has(server.id)) continue;
                 updatePublishStep(root, 'qb', 'running', '推送 qB (' + (i + 1) + '/' + targets.length + ')：' + server.name + '…');
+                setPublishProgress(root, PUBLISH_PROGRESS.qbStart +
+                  (i / targets.length) * (PUBLISH_PROGRESS.qbDone - PUBLISH_PROGRESS.qbStart));
                 try {
                   let savepath = String(state.oneClick.savepath || '').trim();
+                  if (!savepath && oneClickAutoServerId === server.id) savepath = oneClickAutoPath;
                   if (!savepath) {
                     const prep = await api('/api/qb/prepare', {
                       method: 'POST',
@@ -3348,7 +4123,7 @@
                     });
                     savepath = String(prep.savepath || '').trim();
                     if (!savepath) {
-                      throw new Error('未能确定保存路径' + (prep.mapping_error ? '：' + prep.mapping_error : ''));
+                      throw new Error('做种路径不能为空' + (prep.mapping_error ? '：' + prep.mapping_error : '，请手动填写'));
                     }
                   }
                   await api('/api/qb/push', {
@@ -3376,8 +4151,18 @@
               updatePublishStep(root, 'qb', 'skip', '已跳过 qBittorrent');
               lastQbFailures = [];
             }
+            setPublishProgress(root, PUBLISH_PROGRESS.qbDone);
+            if (!targets.length) {
+              updatePublishStep(root, 'seed', 'skip', '已跳过做种设置');
+            } else if (lastQbFailures.length >= targets.length) {
+              updatePublishStep(root, 'seed', 'error', '做种设置未应用');
+            } else {
+              updatePublishStep(root, 'seed', 'done', '做种设置已应用');
+            }
+            setPublishProgress(root, PUBLISH_PROGRESS.seedDone);
             if (pushToggle.checked && !pushDone) {
               updatePublishStep(root, '115', 'running', '正在提交 115 离线…');
+              setPublishProgress(root, PUBLISH_PROGRESS.offlineStart);
               const result = await api('/api/115/push', {
                 method: 'POST',
                 body: { job_id: job.id, save_cid: saveCid }
@@ -3385,8 +4170,13 @@
               pushDone = true;
               updatePublishStep(root, '115', 'done',
                 '115 已提交：成功 ' + (result.submitted || 0) + '，重复 ' + (result.duplicate || 0) + '，失败 ' + (result.failed || 0));
+              setPublishProgress(root, PUBLISH_PROGRESS.done);
             } else if (!pushToggle.checked) {
               updatePublishStep(root, '115', 'skip', '已跳过 115 离线');
+              setPublishProgress(root, PUBLISH_PROGRESS.done);
+            } else {
+              updatePublishStep(root, '115', 'done', '115 已提交');
+              setPublishProgress(root, PUBLISH_PROGRESS.done);
             }
             finished = true;
             button.disabled = false;
@@ -3531,11 +4321,16 @@
     }
     if (!data || !data.prefs) {
       applyLocalButtonsPref();
+      applyEnabledTabs();
       return;
     }
     const prefs = data.prefs;
     if (typeof prefs.show_local_buttons === 'boolean') {
       state.showLocalButtons = prefs.show_local_buttons;
+    }
+    if (Array.isArray(prefs.enabled_tabs) && prefs.enabled_tabs.length) {
+      const enabled = TAB_KEYS.filter(key => prefs.enabled_tabs.indexOf(key) >= 0);
+      state.enabledTabs = enabled.length ? enabled : TAB_KEYS.slice();
     }
     if (Array.isArray(prefs.oneclick_qb_ids)) {
       state.oneClick.qbIds = prefs.oneclick_qb_ids;
@@ -3555,7 +4350,16 @@
     if (typeof prefs.oneclick_cid === 'string') {
       state.oneClick.cid = prefs.oneclick_cid || '0';
     }
+    if (typeof prefs.txt_name_template === 'string' && prefs.txt_name_template.trim()) {
+      state.txtNameTemplate = prefs.txt_name_template.trim();
+    } else if (typeof prefs.txt_name_rule === 'string') {
+      // 兼容旧版固定规则
+      const legacy = prefs.txt_name_rule;
+      state.txtNameTemplate = legacy === 'name_time' ? '{name}-{datetime}'
+        : legacy === 'time_name' ? '{datetime}-{name}' : TXT_TEMPLATE_DEFAULT;
+    }
     applyLocalButtonsPref();
+    applyEnabledTabs();
     if (data.stored) {
       applyTheme(prefs.theme || 'system', true);
       if (typeof prefs.browse_dir === 'string') saveJSON(LS.browseDir, prefs.browse_dir);
@@ -3587,6 +4391,8 @@
       last_torrent_job: state.torrentJobId || '',
       imported: state.imported,
       show_local_buttons: state.showLocalButtons,
+      enabled_tabs: state.enabledTabs,
+      txt_name_template: state.txtNameTemplate,
       oneclick_qb_ids: state.oneClick.qbIds,
       oneclick_qb_savepath: state.oneClick.savepath,
       oneclick_qb_skip_checking: state.oneClick.skipChecking,
@@ -3614,8 +4420,9 @@
     options = options || {};
     if (state.trackerLoading) return;
     state.trackerLoading = true;
-    const button = $('#fetchTrackersBtn');
-    const status = $('#trackerStatus');
+    const button = options.button || $('#fetchTrackersBtn');
+    const status = options.status || $('#trackerStatus');
+    const textarea = options.textarea || $('#torrentTrackers');
     if (button) {
       button.disabled = true;
       button.textContent = '获取中…';
@@ -3625,7 +4432,10 @@
       const data = await api('/api/trackers' + (options.force ? '?refresh=1' : ''));
       const incoming = Array.isArray(data.trackers) ? data.trackers : [];
       if (!incoming.length) throw new Error('列表为空');
-      const current = trackerEntries();
+      const current = textarea.value
+        .split(/[\r\n,]+/)
+        .map(item => item.trim())
+        .filter(Boolean);
       const seen = new Set(current);
       const merged = current.slice();
       incoming.forEach(tracker => {
@@ -3634,9 +4444,13 @@
           merged.push(tracker);
         }
       });
-      $('#torrentTrackers').value = merged.join('\n');
-      saveTorrentOptions();
-      scheduleEstimate();
+      if (typeof options.onMerged === 'function') {
+        options.onMerged(merged);
+      } else {
+        textarea.value = merged.join('\n');
+        saveTorrentOptions();
+        scheduleEstimate();
+      }
       const added = merged.length - current.length;
       const when = data.updated
         ? new Date(data.updated * 1000).toLocaleString('zh-CN', { hour12: false })
@@ -3658,18 +4472,88 @@
       state.trackerLoading = false;
       if (button) {
         button.disabled = false;
-        button.textContent = '更新 Tracker';
+        button.textContent = options.buttonLabel || '获取公共 Tracker';
       }
     }
   }
 
-  function maybeAutoLoadTrackers() {
-    if (state.trackerAutoLoaded) return;
-    if ($('#torrentPrivate').checked) return;
-    state.trackerAutoLoaded = true;
-    fetchPublicTrackers({ silent: true });
+
+  function openTrackerConfig() {
+    openModal(
+      '<div class="settings-head">' +
+        '<div class="settings-heading">' +
+          '<span class="settings-kicker">LINKSEED · 链种工坊</span>' +
+          '<h2>Tracker 服务器</h2>' +
+        '</div>' +
+        '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button>' +
+      '</div>' +
+      '<div class="settings-body">' +
+        '<section class="settings-section">' +
+          '<div class="settings-title">' +
+            '<div class="settings-title-text"><h3>Tracker 列表</h3></div>' +
+            '<span class="settings-actions">' +
+              '<button class="mini-btn" type="button" id="trackerConfigFetch" title="手动从 https://trackerslist.com/all.txt 获取公共 Tracker">获取公共 Tracker</button>' +
+              '<button class="mini-btn" type="button" id="trackerConfigClear" title="清空 Tracker 列表（点击保存后生效）">清空</button>' +
+            '</span>' +
+          '</div>' +
+          '<label class="field"><span>每行一个 Tracker</span>' +
+            '<textarea id="trackerConfigText" rows="8" spellcheck="false" placeholder="udp://tracker.example.com:80/announce" title="支持 udp:// 与 http(s):// 地址，每行一个">' + esc($('#torrentTrackers').value) + '</textarea></label>' +
+          '<p class="field-hint" id="trackerConfigStatus">不会自动获取公共 Tracker，点击上方按钮才联网获取。</p>' +
+        '</section>' +
+      '</div>' +
+      '<div class="settings-foot">' +
+        '<button class="btn btn-ghost" type="button" data-act="close" title="取消并关闭">取消</button>' +
+        '<button class="btn btn-primary" type="button" id="trackerConfigSave" title="保存 Tracker 列表">保存</button>' +
+      '</div>',
+      root => {
+        const textarea = $('#trackerConfigText', root);
+        const status = $('#trackerConfigStatus', root);
+        const fetchBtn = $('#trackerConfigFetch', root);
+        const clearBtn = $('#trackerConfigClear', root);
+        const saveBtn = $('#trackerConfigSave', root);
+        if (clearBtn) {
+          clearBtn.addEventListener('click', () => {
+            textarea.value = '';
+            if (status) status.textContent = '已清空，点击保存后生效。';
+            textarea.focus();
+          });
+        }
+        if (fetchBtn) {
+          fetchBtn.addEventListener('click', () => {
+            fetchPublicTrackers({
+              force: true,
+              textarea: textarea,
+              status: status,
+              button: fetchBtn,
+              buttonLabel: '获取公共 Tracker',
+              onMerged: merged => { textarea.value = merged.join('\n'); }
+            });
+          });
+        }
+        if (saveBtn) {
+          saveBtn.addEventListener('click', () => {
+            $('#torrentTrackers').value = textarea.value;
+            saveTorrentOptions();
+            updateTrackerSummary();
+            scheduleEstimate();
+            closeModal();
+            toast('Tracker 服务器已保存', 'ok');
+          });
+        }
+      },
+      'settings-modal'
+    );
   }
 
+  function applyEnabledTabs() {
+    const enabled = TAB_KEYS.filter(key => state.enabledTabs.indexOf(key) >= 0);
+    if (!enabled.length) enabled.push('ed2k');
+    state.enabledTabs = enabled;
+    $$('.seg-btn[data-tab]').forEach(button => {
+      button.hidden = enabled.indexOf(button.dataset.tab) < 0;
+    });
+    if (enabled.indexOf(state.tab) < 0) switchTab(enabled[0]);
+  }
 
   function switchTab(tab) {
     state.tab = tab;
@@ -3686,7 +4570,6 @@
       state.pickerSig = '';
       renderTorrentPicker();
       renderTorrentJob();
-      maybeAutoLoadTrackers();
     } else if (tab === 'parse') {
       renderTorrentImport(true);
     } else if (tab === 'edit') {
@@ -3753,8 +4636,8 @@
   }
 
   function cookieStatusText(offline) {
-    if (offline.cookie_locked) return '已加密保存（已锁定），输入密码解锁后才会用于推送';
-    if (offline.cookie_encrypted) return '已加密（已解锁，' + offline.cookie_length + ' 字符）';
+    if (offline.cookie_locked) return '已加密保存（输入一次密码解锁后会自动用于推送）';
+    if (offline.cookie_encrypted) return '已加密保存（可自动推送，查看需密码，' + offline.cookie_length + ' 字符）';
     if (offline.has_cookie) return '未加密（' + offline.cookie_length + ' 字符），建议设置加密密码';
     return '未设置';
   }
@@ -3807,7 +4690,7 @@
     const passwordHint = server.has_password ? '已设置，留空保持不变' : '未设置';
     return '<div class="qb-server">' +
       '<div class="qb-server-head">' +
-        '<input class="qb-server-name" type="text" data-server-index="' + index + '" data-key="name" value="' + esc(server.name || '') + '" placeholder="服务器名称，如 qBittorrent @ 192.168.1.10:8080" maxlength="64" autocomplete="off" title="服务器名称，会显示在种子结果的推送按钮上；留空或使用默认名时会按地址自动生成">' +
+        '<input class="qb-server-name" type="text" data-server-index="' + index + '" data-key="name" value="' + esc(server.name || '') + '" placeholder="服务器名称，如 qBittorrent @ 192.168.1.10:8080" maxlength="64" autocomplete="off" title="名称显示在推送上；留空则按地址自动生成">' +
         '<button class="mini-btn" type="button" data-test-server="' + index + '" title="测试与 qBittorrent 的连接">测试</button>' +
         '<button class="mini-btn danger" type="button" data-remove-server="' + index + '" title="删除该服务器">删除</button>' +
       '</div>' +
@@ -3820,11 +4703,11 @@
           '<input type="password" data-server-index="' + index + '" data-key="password" value="' + esc(server.password || '') + '" placeholder="' + passwordHint + '" autocomplete="new-password" title="' + passwordHint + '；输入新密码可替换"></label>' +
       '</div>' +
       '<label class="field"><span>qBittorrent 保存路径（qB 所在机器）</span>' +
-        '<input type="text" data-server-index="' + index + '" data-key="remote_prefix" value="' + esc(server.remote_prefix || '') + '" placeholder="例如 D:\\Documents\\Downloads" autocomplete="off" title="qB 所在机器上的保存路径，例如 D:\\Documents\\Downloads"></label>' +
+        '<input type="text" data-server-index="' + index + '" data-key="remote_prefix" value="' + esc(server.remote_prefix || '') + '" autocomplete="off" title="qB 所在机器上的保存路径"></label>' +
       '<details class="advanced-mapping">' +
-        '<summary title="仅当工具能直接读取 NAS 上的源文件时填写，用于按子目录自动换算保存路径">高级：本工具路径前缀（可选）</summary>' +
+        '<summary title="仅当能直接读取 NAS 源文件时填写，按子目录换算保存路径">高级：本工具路径前缀（可选）</summary>' +
         '<label class="field"><span>本工具路径前缀（NAS/容器内）</span>' +
-          '<input type="text" data-server-index="' + index + '" data-key="local_prefix" value="' + esc(server.local_prefix || '') + '" placeholder="例如 /downloads" autocomplete="off" title="仅当工具能直接读取 NAS 上的源文件时填写，用于按子目录自动换算保存路径；留空时直接使用上面的 qB 保存路径"></label>' +
+          '<input type="text" data-server-index="' + index + '" data-key="local_prefix" value="' + esc(server.local_prefix || '') + '" placeholder="例如 /downloads" autocomplete="off" title="仅当能直接读取 NAS 源文件时填写，按子目录换算保存路径；留空则用上面的 qB 路径"></label>' +
       '</details>' +
     '</div>';
   }
@@ -3861,17 +4744,17 @@
       '<div class="settings-body">' +
         '<section class="settings-section">' +
           '<div class="settings-title">' +
-            '<div class="settings-title-text"><h3 title="可添加多台，按名称区分推送目标；保存路径填 qB 所在机器上的路径">qBittorrent 做种服务器</h3></div>' +
+            '<div class="settings-title-text"><h3 title="可添加多台，按名称区分；保存路径填 qB 所在机器的路径">qBittorrent 做种服务器</h3></div>' +
             '<button class="mini-btn" type="button" id="cfgAddServer" title="添加一台 qBittorrent 服务器">添加服务器</button>' +
           '</div>' +
           '<div class="qb-server-list" id="cfgServerList"></div>' +
         '</section>' +
         '<section class="settings-section">' +
           '<div class="settings-title">' +
-            '<div class="settings-title-text"><h3 title="用于 115 离线推送；Cookie 会加密保存，查看需输入加密密码">115 离线</h3></div>' +
+            '<div class="settings-title-text"><h3 title="用于 115 离线推送；Cookie 会自动用于推送，查看时需输入加密密码">115 离线</h3></div>' +
             '<span class="settings-actions">' +
               (offline.has_cookie ? '<button class="mini-btn" type="button" id="cfg115RevealBtn" title="输入加密密码后查看已保存的 Cookie">查看 Cookie</button>' : '') +
-              (offline.cookie_locked ? '<button class="mini-btn" type="button" id="cfg115UnlockBtn" title="输入加密密码解锁，本次运行期间有效">解锁</button>' : '') +
+              (offline.cookie_locked ? '<button class="mini-btn" type="button" id="cfg115UnlockBtn" title="输入加密密码解锁一次，之后自动用于推送">解锁</button>' : '') +
             '</span>' +
           '</div>' +
           '<label class="field"><span>Cookie</span>' +
@@ -3882,7 +4765,7 @@
             '<input type="password" id="cfg115Pass" placeholder="' +
               (offline.cookie_locked ? '输入加密密码解锁' : '设置加密密码（至少 8 位）') +
             '" autocomplete="new-password" title="' +
-              (offline.cookie_encrypted ? '输入密码可解锁或更换加密密码' : '至少 8 位') +
+              (offline.cookie_encrypted ? '输入密码可更换加密密码（查看 Cookie 需验证）' : '至少 8 位') +
               ((offline.has_cookie && !offline.cookie_encrypted) ? '；当前 Cookie 未加密，建议填写密码后保存' : '') +
             '"></label>' +
           '<div class="cookie-reveal" id="cfg115Reveal" hidden>' +
@@ -3923,7 +4806,8 @@
           const testButton = event.target.closest('[data-test-server]');
           if (testButton) {
             collectServers();
-            const server = servers[Number(testButton.dataset.testServer)];
+            const index = Number(testButton.dataset.testServer);
+            const server = servers[index];
             if (!server) return;
             testButton.disabled = true;
             testButton.textContent = '测试中…';
@@ -3941,8 +4825,14 @@
                   }
                 }
               });
+              const defaultPath = String(result.save_path || '').trim();
+              if (defaultPath && !String(server.remote_prefix || '').trim()) {
+                server.remote_prefix = defaultPath;
+                const input = list.querySelector('input[data-server-index="' + index + '"][data-key="remote_prefix"]');
+                if (input) input.value = defaultPath;
+              }
               toast((result.message || '连接成功') +
-                (result.save_path ? '；qB 默认保存路径：' + result.save_path : ''), 'ok');
+                (defaultPath ? '；qB 默认保存路径：' + defaultPath : ''), 'ok');
             } catch (err) {
               toast('连接失败：' + err.message, 'error');
             } finally {
@@ -4042,7 +4932,7 @@
             unlockButton.textContent = '解锁中…';
             try {
               await api('/api/integrations/unlock', { method: 'POST', body: { password: password } });
-              toast('115 Cookie 已解锁，本次运行期间有效', 'ok');
+              toast('115 Cookie 已解锁，之后会自动用于推送', 'ok');
               closeModal();
               await loadIntegrations();
               openServices(onSaved);
@@ -4098,25 +4988,26 @@
   }
 
   async function openSettings() {
-    const trackerText = $('#torrentTrackers').value;
     openModal(
       '<div class="settings-head">' +
         '<div class="settings-heading">' +
           '<span class="settings-kicker">LINKSEED · 链种工坊</span>' +
-          '<h2 title="Tracker 与界面显示设置">设置</h2>' +
+          '<h2 title="界面显示设置">设置</h2>' +
         '</div>' +
         '<button class="icon-btn settings-close" type="button" data-act="close" aria-label="关闭" title="关闭设置">' + icon('x') + '</button>' +
       '</div>' +
       '<div class="settings-body">' +
         '<section class="settings-section">' +
           '<div class="settings-title">' +
-            '<div class="settings-title-text"><h3 title="生成种子时写入的 announce 列表，每行一个，支持 udp:// 与 http(s)://">Tracker 服务器</h3></div>' +
-            '<span class="settings-actions">' +
-              '<button class="mini-btn" type="button" id="cfgFetchTrackers" title="从 trackerslist.com 获取公共 Tracker 并合并到列表">获取公共</button>' +
-              '<button class="mini-btn" type="button" id="cfgClearTrackers" title="清空 Tracker 列表">清空</button>' +
-            '</span>' +
+            '<div class="settings-title-text"><h3>功能页签</h3></div>' +
           '</div>' +
-          '<textarea id="cfgTrackers" rows="4" spellcheck="false" title="每行一个 Tracker，支持 udp:// 与 http(s)://，保存后立即生效" placeholder="udp://tracker.opentrackr.org:1337/announce&#10;https://tracker.example.com/announce">' + esc(trackerText) + '</textarea>' +
+          TAB_KEYS.map(key =>
+            '<label class="switch-field" title="显示或隐藏顶部「' + TAB_LABELS[key] + '」页签；至少保留一个">' +
+              '<span class="switch-label"><span>' + TAB_LABELS[key] + '</span><small>顶部导航显示</small></span>' +
+              '<span class="switch-wrap"><input type="checkbox" class="switch" data-tab-switch="' + key + '"' +
+                (state.enabledTabs.indexOf(key) >= 0 ? ' checked' : '') + '><span class="switch-track"></span></span>' +
+            '</label>'
+          ).join('') +
         '</section>' +
         '<section class="settings-section">' +
           '<div class="settings-title">' +
@@ -4127,29 +5018,96 @@
             '<span class="switch-wrap"><input type="checkbox" id="cfgLocalButtons" class="switch"' + (state.showLocalButtons ? ' checked' : '') + '><span class="switch-track"></span></span>' +
           '</label>' +
         '</section>' +
+        '<section class="settings-section">' +
+          '<div class="settings-title">' +
+            '<div class="settings-title-text"><h3>导出 TXT</h3></div>' +
+          '</div>' +
+          '<div class="field" title="TXT 文件名模板，留空使用 {name}">' +
+            '<span>命名模板</span>' +
+            '<div class="tpl-editor" id="cfgTxtNameEditor" contenteditable="true" spellcheck="false" data-placeholder="默认 {name}"></div>' +
+          '</div>' +
+          '<div class="token-chips" id="txtTokenChips">' +
+            TXT_TEMPLATE_TOKENS.map(item =>
+              '<button class="mini-btn" type="button" data-token="' + esc(item.token) + '" title="' + esc(item.title) + '">' + esc(item.label) + '</button>'
+            ).join('') +
+          '</div>' +
+          '<div class="txt-preview" id="txtFilePreview">' +
+            '<span class="txt-preview-label">文件</span>' +
+            '<span class="txt-preview-value">' + esc(txtTemplatePreview(state.txtNameTemplate, '示例文件.mp4')) + '</span>' +
+          '</div>' +
+          '<div class="txt-preview" id="txtFolderPreview">' +
+            '<span class="txt-preview-label">文件夹</span>' +
+            '<span class="txt-preview-value">' + esc(txtTemplatePreview(state.txtNameTemplate, '示例文件夹')) + '</span>' +
+          '</div>' +
+        '</section>' +
       '</div>' +
       '<div class="settings-foot">' +
         '<button class="btn btn-ghost" type="button" data-act="close" title="取消并关闭">取消</button>' +
-        '<button class="btn btn-primary" type="button" id="saveSettingsBtn" title="保存 Tracker 与界面设置">保存设置</button>' +
+        '<button class="btn btn-primary" type="button" id="saveSettingsBtn" title="保存界面设置">保存设置</button>' +
       '</div>',
       root => {
-        const trackerArea = $('#cfgTrackers', root);
-        $('#cfgFetchTrackers', root).addEventListener('click', async () => {
-          $('#torrentTrackers').value = trackerArea.value;
-          await fetchPublicTrackers({ force: true });
-          trackerArea.value = $('#torrentTrackers').value;
-        });
-        $('#cfgClearTrackers', root).addEventListener('click', () => {
-          trackerArea.value = '';
-        });
         $('#saveSettingsBtn', root).addEventListener('click', () => {
+          const enabled = TAB_KEYS.filter(key => {
+            const input = root.querySelector('[data-tab-switch="' + key + '"]');
+            return input && input.checked;
+          });
+          if (!enabled.length) {
+            toast('至少保留一个功能页签', 'warn');
+            return;
+          }
+          state.enabledTabs = enabled;
           state.showLocalButtons = $('#cfgLocalButtons', root).checked;
+          const templateEditor = $('#cfgTxtNameEditor', root);
+          const templateValue = templateEditor ? serializeTplEditor(templateEditor).trim() : '';
+          state.txtNameTemplate = templateValue || TXT_TEMPLATE_DEFAULT;
           applyLocalButtonsPref();
-          savePrefs({ show_local_buttons: state.showLocalButtons });
-          $('#torrentTrackers').value = trackerArea.value;
-          $('#torrentTrackers').dispatchEvent(new Event('input'));
+          applyEnabledTabs();
+          savePrefs({ show_local_buttons: state.showLocalButtons, enabled_tabs: enabled, txt_name_template: state.txtNameTemplate });
           toast('设置已保存', 'ok');
           closeModal();
+        });
+        const templateEditor = $('#cfgTxtNameEditor', root);
+        const filePreviewEl = $('#txtFilePreview .txt-preview-value', root);
+        const folderPreviewEl = $('#txtFolderPreview .txt-preview-value', root);
+        const readTemplate = () => (templateEditor ? serializeTplEditor(templateEditor) : '');
+        const updatePreview = () => {
+          const template = readTemplate();
+          if (filePreviewEl) filePreviewEl.textContent = txtTemplatePreview(template, '示例文件.mp4');
+          if (folderPreviewEl) folderPreviewEl.textContent = txtTemplatePreview(template, '示例文件夹');
+        };
+        if (templateEditor) {
+          seedTplEditor(templateEditor, state.txtNameTemplate);
+          templateEditor.addEventListener('input', () => {
+            state.txtNameTemplate = readTemplate();
+            updatePreview();
+          });
+          templateEditor.addEventListener('keydown', event => {
+            if (event.key === 'Enter') event.preventDefault();
+          });
+          templateEditor.addEventListener('paste', event => {
+            event.preventDefault();
+            const text = (event.clipboardData || window.clipboardData).getData('text') || '';
+            document.execCommand('insertText', false, text);
+          });
+          templateEditor.addEventListener('click', event => {
+            const btn = event.target.closest ? event.target.closest('[data-tpl-remove]') : null;
+            if (!btn) return;
+            event.preventDefault();
+            const chip = btn.closest('.tpl-chip');
+            if (chip) chip.remove();
+            state.txtNameTemplate = readTemplate();
+            updatePreview();
+          });
+        }
+        root.querySelectorAll('#txtTokenChips [data-token]').forEach(btn => {
+          btn.addEventListener('mousedown', event => event.preventDefault());
+          btn.addEventListener('click', () => {
+            const key = (btn.getAttribute('data-token') || '').replace(/[{}]/g, '');
+            if (!key) return;
+            insertTplChip(templateEditor, key);
+            state.txtNameTemplate = readTemplate();
+            updatePreview();
+          });
         });
       },
       'settings-modal'
@@ -4176,8 +5134,8 @@
     const serverName = prep.server_name || server.name;
     openModal(
       '<div class="modal-head"><h2>推送 ' + esc(serverName) + '</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
-      '<p class="modal-desc">把种子加入「' + esc(serverName) + '」，并让保存路径与生成种子时的源文件目录保持一致。</p>' +
+        modalCloseButton() + '</div>' +
+      '<p class="modal-desc">把种子加入「' + esc(serverName) + '」，保存路径与生成种子时的源文件目录保持一致。</p>' +
       '<div class="push-form">' +
         (prep.mapping_error
           ? '<p class="push-note warn-note">路径映射未生效：' + esc(prep.mapping_error) +
@@ -4237,12 +5195,16 @@
     );
   }
 
-  async function waitTorrentJob(jobId, timeoutMs) {
+  async function waitTorrentJob(jobId, timeoutMs, onProgress) {
     const deadline = Date.now() + (Number(timeoutMs) || 60000);
     while (Date.now() < deadline) {
       await refresh();
       const job = state.jobs.find(item => item.id === jobId);
+      if (job && onProgress && (job.status === 'running' || job.status === 'queued')) {
+        onProgress(Math.max(0, Math.min(100, Number(job.progress) || 0)));
+      }
       if (job && job.status === 'done') return job;
+      if (job && job.status === 'cancelled') throw new Error('已停止生成种子');
       if (job && job.status === 'error') throw new Error(job.error || '生成种子失败');
       await new Promise(resolve => setTimeout(resolve, 700));
     }
@@ -4305,7 +5267,7 @@
     const fileName = state.torrentImportFile.name || 'upload.torrent';
     openModal(
       '<div class="modal-head"><h2>推送 ' + esc(server.name) + '</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
+        modalCloseButton() + '</div>' +
       '<p class="modal-desc">直接把当前种子提交到 ' + esc(server.url || server.name) +
         '，不会上传媒体文件。请确认 qB 所在机器已存在种子对应的文件。</p>' +
       '<div class="push-form">' +
@@ -4377,8 +5339,8 @@
     ).join('');
     openModal(
       '<div class="modal-head"><h2>推送 115 离线</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
-      '<p class="modal-desc">将提交 ' + items.length + ' 条 ED2K 链接。开启「保持目录结构」时，会按种子内的路径在 115 逐级创建文件夹。</p>' +
+        modalCloseButton() + '</div>' +
+      '<p class="modal-desc">将提交 ' + items.length + ' 条 ED2K 链接。开启「保持目录结构」会按种子路径在 115 逐级建文件夹。</p>' +
       '<div class="push-form">' +
         '<ul class="push-link-list">' + preview +
           (items.length > 6 ? '<li class="push-more">等共 ' + items.length + ' 条</li>' : '') +
@@ -4392,7 +5354,7 @@
         (!online.has_cookie
           ? '<p class="push-note">尚未设置 115 Cookie，请先在「推送服务」中粘贴。</p>'
           : online.cookie_locked
-            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「推送服务」中输入密码解锁。</p>'
+            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请在「推送服务」中输入密码解锁一次。</p>'
             : '') +
       '</div>' +
       '<div class="modal-foot">' +
@@ -4490,8 +5452,8 @@
     trackers.forEach(tracker => { magnet += '&tr=' + encodeURIComponent(tracker); });
     openModal(
       '<div class="modal-head"><h2>推送 115 离线</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
-      '<p class="modal-desc">通过 115 离线接口提交磁力链。需要云端已有同一文件，否则会一直等待或失败。</p>' +
+        modalCloseButton() + '</div>' +
+      '<p class="modal-desc">通过 115 离线接口提交磁力链。云端需已有相同文件，否则会一直等待或失败。</p>' +
       '<div class="push-form">' +
         '<label class="field"><span>磁力链</span>' +
           '<textarea class="push-magnet" id="push115Magnet" rows="4" readonly spellcheck="false" title="要推送到 115 离线的磁力链">' + esc(magnet) + '</textarea></label>' +
@@ -4500,7 +5462,7 @@
         (!online.has_cookie
           ? '<p class="push-note">尚未设置 115 Cookie，请先在「推送服务」中粘贴。</p>'
           : online.cookie_locked
-            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请先在「推送服务」中输入密码解锁。</p>'
+            ? '<p class="push-note warn-note">115 Cookie 已加密锁定，请在「推送服务」中输入密码解锁一次。</p>'
             : '') +
       '</div>' +
       '<div class="modal-foot">' +
@@ -4529,7 +5491,7 @@
     );
   }
 
-  function historyItemHtml(item) {
+  function historyItemHtml(item, index) {
     const isEd2k = item.type === 'ed2k';
     const title = item.torrent_name || item.name || (isEd2k ? 'ED2K 链接' : '未命名种子');
     const sub = isEd2k
@@ -4543,7 +5505,7 @@
         item.created ? new Date(item.created * 1000).toLocaleString() : ''
       ];
     const subText = sub.filter(Boolean).join(' · ');
-    return '<div class="history-item' + (item.available ? '' : ' is-missing') + '" data-history-id="' + esc(item.id) + '">' +
+    return '<div class="history-item' + (index % 2 ? ' is-alt' : '') + (item.available ? '' : ' is-missing') + '" data-history-id="' + esc(item.id) + '">' +
       '<label class="history-pick" title="勾选后可批量操作"><input type="checkbox" class="history-check" data-history-check="' + esc(item.id) + '" aria-label="选择 ' + esc(title) + '"></label>' +
       '<div class="history-item-main">' +
         '<div class="history-item-name" title="' + esc(title) + '">' + esc(title) + '</div>' +
@@ -4600,7 +5562,7 @@
         : '<p class="push-note warn-note">服务器上的种子文件已丢失，推送与下载不可用。</p>');
   }
 
-  async function openTorrentHistory() {
+  async function openTorrentHistory(defaultTab) {
     let items = [];
     try {
       const data = await api('/api/history');
@@ -4615,29 +5577,45 @@
     }
     const cache = new Map(items.map(item => [item.id, item]));
     const selected = new Set();
+    let activeTab = defaultTab === 'ed2k' ? 'ed2k' : 'torrent';
     const qbServers = (state.integrations && state.integrations.qb_servers) || [];
     let pendingRemove = false;
+    const tabButton = (key, label) =>
+      '<button class="seg-btn' + (activeTab === key ? ' is-active' : '') + '" type="button" role="tab"' +
+        ' data-history-tab="' + key + '" aria-selected="' + (activeTab === key) + '">' + label +
+        '<span class="history-tab-count">' + items.filter(item => item.type === key).length + '</span></button>';
     openModal(
-      '<div class="modal-head"><h2>历史记录</h2><span class="count-pill">' + items.length + ' 条</span>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
-      '<p class="modal-desc">这里保存了已生成的种子、磁力链与 ED2K 链接记录。勾选后可推送、导出或移除。</p>' +
-      '<div class="history-modal-list">' + items.map(historyItemHtml).join('') + '</div>' +
+      '<div class="modal-head history-modal-head"><h2>历史记录</h2>' +
+        '<div class="segmented history-tabs" id="historyTabs" role="tablist">' +
+          tabButton('torrent', '种子') + tabButton('ed2k', 'ED2K') +
+        '</div>' +
+        modalCloseButton() + '</div>' +
+      '<p class="modal-desc">勾选后可推送、复制、导出或移除。</p>' +
+      '<div class="history-modal-list" id="historyModalList"></div>' +
       '<div class="history-qb-pick" id="historyQbPick" hidden></div>' +
       '<div class="modal-foot history-modal-foot">' +
-        '<button class="btn btn-secondary btn-sm" type="button" id="historyPush115Btn" title="把所选记录推送到 115 离线"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>推送115离线</button>' +
-        '<button class="btn btn-secondary btn-sm" type="button" id="historyCopyBtn" title="复制所选记录的链接：种子复制磁力链，ED2K 记录复制 ED2K 链接"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制</button>' +
+        '<button class="btn btn-secondary btn-sm" type="button" id="historyPush115Btn" title="把所选记录推送到 115 离线">' + icon('cloud') + '推送115离线</button>' +
+        '<button class="btn btn-secondary btn-sm" type="button" id="historyCopyBtn" title="复制所选记录的链接：种子复制磁力链，ED2K 记录复制 ED2K 链接">' + icon('copy') + '复制</button>' +
         (qbServers.length
-          ? '<button class="btn btn-secondary btn-sm" type="button" id="historyPushQbBtn" title="把所选记录对应的种子推送到 qBittorrent 下载"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>推送qb下载</button>'
+          ? '<button class="btn btn-secondary btn-sm" type="button" id="historyPushQbBtn" title="把所选记录对应的种子推送到 qBittorrent 下载">' + icon('server') + '推送qb下载</button>'
           : '') +
-        '<button class="btn btn-secondary btn-sm" type="button" id="historySelectAllBtn" title="全选或取消全选"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>全选</span></button>' +
-        '<button class="btn btn-danger-ghost btn-sm" type="button" id="historyRemoveBtn" title="删除历史记录并清理对应的种子文件、磁力链与 ED2K 数据"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>移除</span></button>' +
-        '<button class="btn btn-secondary btn-sm" type="button" id="historyExportBtn" title="导出所选记录（未选择时导出全部）为 TXT"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出TXT</button>' +
+        '<button class="btn btn-secondary btn-sm" type="button" id="historySelectAllBtn" title="全选或取消全选">' + icon('square') + '<span>全选</span></button>' +
+        '<button class="btn btn-danger-ghost btn-sm" type="button" id="historyRemoveBtn" title="删除历史记录并清理对应的种子文件、磁力链与 ED2K 数据">' + icon('trash') + '<span>移除</span></button>' +
+        '<button class="btn btn-secondary btn-sm" type="button" id="historyExportBtn" title="导出所选记录（未选择时导出全部）为 TXT">' + icon('download') + '导出TXT</button>' +
       '</div>',
       root => {
-        const list = $('.history-modal-list', root);
+        const list = $('#historyModalList', root);
+        const visibleItems = () => items.filter(item => item.type === activeTab);
+        const renderList = () => {
+          const entries = visibleItems();
+          list.innerHTML = entries.length
+            ? entries.map(historyItemHtml).join('')
+            : '<div class="picker-empty">暂无' + (activeTab === 'ed2k' ? ' ED2K' : '种子') + '记录</div>';
+        };
+        renderList();
         const pick = (entries) => entries.filter(Boolean);
         const chosen = () => {
-          const ids = selected.size ? Array.from(selected) : items.map(item => item.id);
+          const ids = selected.size ? Array.from(selected) : visibleItems().map(item => item.id);
           return pick(ids.map(id => cache.get(id)));
         };
         const resetRemove = () => {
@@ -4645,6 +5623,23 @@
           const button = $('#historyRemoveBtn', root);
           if (button) button.querySelector('span').textContent = '移除';
         };
+
+        $('#historyTabs', root).addEventListener('click', event => {
+          const btn = event.target.closest('[data-history-tab]');
+          if (!btn) return;
+          const tab = btn.getAttribute('data-history-tab');
+          if (tab === activeTab) return;
+          activeTab = tab;
+          selected.clear();
+          resetRemove();
+          root.querySelectorAll('[data-history-tab]').forEach(item => {
+            const on = item.getAttribute('data-history-tab') === activeTab;
+            item.classList.toggle('is-active', on);
+            item.setAttribute('aria-selected', String(on));
+          });
+          setToggleButton($('#historySelectAllBtn', root), '全选', 'square');
+          renderList();
+        });
 
         list.addEventListener('click', event => {
           const button = event.target.closest('[data-history-info]');
@@ -4667,6 +5662,9 @@
           if (!box) return;
           if (box.checked) selected.add(box.dataset.historyCheck);
           else selected.delete(box.dataset.historyCheck);
+          const boxes = Array.from(list.querySelectorAll('[data-history-check]'));
+          const allChecked = boxes.length > 0 && boxes.every(item => item.checked);
+          setToggleButton($('#historySelectAllBtn', root), allChecked ? '取消' : '全选', allChecked ? 'check-square' : 'square');
           resetRemove();
         });
 
@@ -4678,7 +5676,7 @@
             if (allChecked) selected.delete(box.dataset.historyCheck);
             else selected.add(box.dataset.historyCheck);
           });
-          $('#historySelectAllBtn', root).querySelector('span').textContent = allChecked ? '全选' : '取消全选';
+          setToggleButton($('#historySelectAllBtn', root), allChecked ? '全选' : '取消', allChecked ? 'square' : 'check-square');
           resetRemove();
         });
 
@@ -4694,7 +5692,7 @@
             (item.ed2k_links || []).forEach(link => lines.push('ED2K: ' + link));
             lines.push('');
           });
-          downloadText(lines.join('\r\n'), 'torrent-history-' + stamp() + '.txt');
+          downloadText(lines.join('\r\n'), (activeTab === 'ed2k' ? 'ed2k' : 'torrent') + '-history-' + stamp() + '.txt');
           toast('已导出 ' + entries.length + ' 条历史记录', 'ok');
         });
 
@@ -4708,7 +5706,7 @@
             pendingRemove = true;
             const button = $('#historyRemoveBtn', root);
             button.querySelector('span').textContent = '确认移除 ' + entries.length + ' 条';
-            toast('再次点击「确认移除」将删除记录、种子文件以及关联的磁力链与 ED2K 数据', 'warn');
+            toast('再次点击「确认移除」将删除记录、种子文件及关联的磁力链与 ED2K 数据', 'warn');
             return;
           }
           const button = $('#historyRemoveBtn', root);
@@ -4855,7 +5853,7 @@
   function openHelp() {
     openModal(
       '<div class="modal-head"><h2>快捷键与说明</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
+        modalCloseButton() + '</div>' +
       '<p class="modal-desc">在文件列表中可以使用键盘快速操作。</p>' +
       '<div class="kbd-list">' +
         '<div class="kbd-row"><span>全选 / 取消全选</span><span><kbd>Ctrl</kbd> + <kbd>A</kbd></span></div>' +
@@ -4864,7 +5862,7 @@
         '<div class="kbd-row"><span>连续多选</span><span><kbd>Shift</kbd> + 点击</span></div>' +
         '<div class="kbd-row"><span>取消选择 / 关闭弹窗</span><span><kbd>Esc</kbd></span></div>' +
       '</div>' +
-      '<div class="help-note">ED2K 哈希分块大小为 9500 KiB，由文件内容决定；BT 种子只含 SHA-1 分块信息，导入后需要匹配已添加文件才能生成 ED2K 链接。</div>' +
+      '<div class="help-note">ED2K 分块为 9500 KiB，由文件内容决定。BT 种子只含 SHA-1 分块信息，需匹配已添加文件才能生成 ED2K 链接。</div>' +
       '<div class="modal-foot"><button class="btn btn-primary" type="button" data-act="close" title="关闭提示">知道了</button></div>'
     );
   }
@@ -4872,8 +5870,8 @@
   function openLinkImport() {
     openModal(
       '<div class="modal-head"><h2>导入 ED2K 链接</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
-      '<p class="modal-desc">粘贴任意包含 ed2k:// 的文本，将自动提取、去重并规范化为标准格式。</p>' +
+        modalCloseButton() + '</div>' +
+      '<p class="modal-desc">粘贴含 ed2k:// 的任意文本，自动提取、去重并规范化。</p>' +
       '<textarea id="linkImportText" class="import-textarea" rows="7" spellcheck="false" title="粘贴 ED2K 链接或磁力链，支持多行" ' +
         'placeholder="ed2k://|file|example.mkv|734003200|0123456789ABCDEF0123456789ABCDEF|/"></textarea>' +
       '<div class="modal-preview" id="linkPreview" hidden></div>' +
@@ -4927,12 +5925,12 @@
     const title = onPick ? '从服务器载入种子' : (torrentMode ? '从服务器批量解析种子' : '从服务器目录添加');
     openModal(
       '<div class="modal-head"><h2>' + title + '</h2>' +
-        '<button class="icon-btn" type="button" data-act="close" aria-label="关闭" title="关闭">' + icon('x') + '</button></div>' +
+        modalCloseButton() + '</div>' +
       '<p class="modal-desc">' + (onPick
-        ? '选择服务器上的一个或多个 .torrent 文件载入编辑器。可浏览：<code id="browseRootsText"></code>'
+        ? '选择服务器上的 .torrent 文件载入编辑器。可浏览：<code id="browseRootsText"></code>'
         : torrentMode
-          ? '选择服务器上的一个或多个 .torrent 文件，直接批量解析并匹配 ED2K。可浏览：<code id="browseRootsText"></code>'
-          : '直接选择服务器上的文件或文件夹，按原文件计算 ED2K，无需上传。勾选文件夹会将整个目录加入处理队列。可浏览：<code id="browseRootsText"></code>') +
+          ? '选择服务器上的 .torrent 文件，批量解析并匹配 ED2K。可浏览：<code id="browseRootsText"></code>'
+          : '直接选择服务器上的文件或文件夹，按原文件算 ED2K，无需上传。勾选文件夹会加入整个目录。可浏览：<code id="browseRootsText"></code>') +
       '</p>' +
       '<div class="browse-bar">' +
         '<button class="mini-btn" id="browseUp" type="button" title="返回上一级目录">' + icon('up') + '上一级</button>' +
@@ -5331,7 +6329,9 @@
       if (!document.hidden) schedulePoll(0);
     });
     $$('.seg-btn').forEach(button => {
-      button.addEventListener('click', () => switchTab(button.dataset.tab));
+      button.addEventListener('click', () => {
+        if (state.enabledTabs.indexOf(button.dataset.tab) >= 0) switchTab(button.dataset.tab);
+      });
     });
 
     $('#helpBtn').addEventListener('click', openHelp);
@@ -5569,7 +6569,8 @@
     });
 
     $('#makeBrowseBtn').addEventListener('click', () => openServerBrowse({ module: 'make' }));
-    $('#makeHistoryBtn').addEventListener('click', openTorrentHistory);
+    $('#makeHistoryBtn').addEventListener('click', () => openTorrentHistory('torrent'));
+    $('#ed2kHistoryBtn').addEventListener('click', () => openTorrentHistory('ed2k'));
     $('#parseBrowseBtn').addEventListener('click', () => openServerBrowse({ mode: 'torrents' }));
     $('#parseAddFolderBtn').addEventListener('click', () => $('#parseFolderInput').click());
     $('#parseAddFilesBtn').addEventListener('click', () => $('#parseFileInput').click());
@@ -5874,7 +6875,7 @@
     });
 
     $('#generateTorrentBtn').addEventListener('click', generateTorrent);
-    $('#fetchTrackersBtn').addEventListener('click', () => fetchPublicTrackers({ force: true }));
+    $('#fetchTrackersBtn').addEventListener('click', () => openTrackerConfig());
 
     $('#parseBarCopy').addEventListener('click', () => {
       const links = parseSelectedLinks();

@@ -525,6 +525,19 @@ def edit_torrent(data, options):
             meta.pop(b"announce", None)
             meta.pop(b"announce-list", None)
 
+    if "embedded_links" in options:
+        lines = []
+        for link in options.get("embedded_links") or []:
+            text = str(link or "").strip()
+            if text and text not in lines:
+                lines.append(text)
+            if len(lines) >= 500:
+                break
+        if lines:
+            meta[b"ed2k-links"] = "\r\n".join(lines).encode("utf-8")
+        else:
+            meta.pop(b"ed2k-links", None)
+
     if not options.get("batch"):
         name = str(options.get("name") or "").strip()
         if name:
