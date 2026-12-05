@@ -30,6 +30,7 @@ from Crypto.Random import get_random_bytes
 
 from ed2k import ed2k_hash, make_ed2k_link, parse_ed2k_text, _MD4_BACKEND
 from torrent import (
+    MAX_PIECE,
     TorrentError,
     create_torrent,
     edit_torrent,
@@ -1080,6 +1081,17 @@ def _qb_login(url, username, password):
     if text != "Ok.":
         raise ApiError("qBittorrent 登录失败，请检查用户名和密码", 401)
     return opener
+
+
+def _ensure_qb_piece_size(parsed):
+    piece = int(parsed.get("piece_length") or 0)
+    if piece > MAX_PIECE:
+        raise ApiError(
+            "该种子的分块大小为 %d MiB，超出 qBittorrent 兼容范围（最大 128 MiB）；"
+            "请把「分块大小」改为「自动」或 128 MiB 以下，重新生成种子后再推送"
+            % max(1, round(piece / 1048576)),
+            400,
+        )
 
 
 def _qb_add_torrent(opener, url, torrent_bytes, filename, savepath, skip_checking, paused):
@@ -3076,8 +3088,8 @@ class Handler(BaseHTTPRequestHandler):
             piece_size = int(payload.get("piece_size") or 0)
         except (TypeError, ValueError):
             piece_size = 0
-        if piece_size and (piece_size < 16384 or piece_size > 1073741824 or piece_size & (piece_size - 1)):
-            raise ApiError("分块大小必须是 16 KiB 到 1 GiB 之间的 2 的幂", 400)
+        if piece_size and (piece_size < 16384 or piece_size > MAX_PIECE or piece_size & (piece_size - 1)):
+            raise ApiError("分块大小必须是 16 KiB 到 128 MiB 之间的 2 的幂", 400)
         return {
             "name": str(payload.get("name") or "").strip()[:200],
             "trackers": trackers,
@@ -3212,6 +3224,11 @@ class Handler(BaseHTTPRequestHandler):
                 torrent_bytes = fh.read()
         except OSError as exc:
             raise ApiError("读取种子文件失败：%s" % exc, 500)
+        try:
+            parsed = parse_torrent(torrent_bytes)
+        except TorrentError as exc:
+            raise ApiError("种子文件已损坏，无法推送 qBittorrent：%s；请重新生成后再试" % exc, 400)
+        _ensure_qb_piece_size(parsed)
         opener = _qb_login(url, server.get("username", ""), server.get("password", ""))
         _qb_add_torrent(
             opener, url, torrent_bytes, job["id"] + ".torrent",
@@ -3239,9 +3256,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("种子文件过大", 413)
         torrent_bytes = self.rfile.read(length)
         try:
-            parse_torrent(torrent_bytes)
+            parsed = parse_torrent(torrent_bytes)
         except TorrentError as exc:
             raise ApiError("不是有效的 BT 种子：%s" % exc, 400)
+        _ensure_qb_piece_size(parsed)
         savepath = _strip_host_prefix(get("savepath").strip())
         filename = get("filename").strip() or "upload.torrent"
         filename = os.path.basename(filename.replace("\\", "/")) or "upload.torrent"

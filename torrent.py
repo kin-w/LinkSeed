@@ -6,7 +6,8 @@ import time
 
 MIN_PIECE = 16 * 1024
 AUTO_MAX_PIECE = 128 * 1024 * 1024
-MAX_PIECE = 1024 * 1024 * 1024
+# 与 libtorrent 保持一致：超过 128 MiB 的分块会被 qBittorrent 等客户端判定为无效种子
+MAX_PIECE = 128 * 1024 * 1024
 
 
 def _load_version():

@@ -65,7 +65,8 @@
     enabledTabs: TAB_KEYS.slice(),
     txtNameTemplate: '{name}',
     torrentNameAuto: '',
-    oneClick: { qbIds: [], push115: true, cid: '0', savepath: '', skipChecking: true, start: true }
+    oneClick: { qbIds: [], push115: true, cid: '0', savepath: '', skipChecking: true, start: true },
+    publish: { running: false, finished: false, percent: 0, steps: {}, failures: [] }
   };
 
   const rowEls = new Map();
@@ -2277,7 +2278,7 @@
     });
     button.disabled = selected.length === 0 || jobBusy || computing;
     const publish = $('#oneClickPublishBtn');
-    if (publish) publish.disabled = button.disabled;
+    if (publish) publish.disabled = button.disabled && !state.publish.running;
     button.innerHTML = icon('magnet') + ' 生成 .torrent';
     button.title = jobBusy
       ? '种子正在生成，请稍候'
@@ -2436,7 +2437,7 @@
     const text = String(input.value || '').trim();
     if (!text || text === '0') return 0;
     const bytes = Number(text);
-    if (!Number.isFinite(bytes) || bytes < 16384 || bytes > 1073741824) return NaN;
+    if (!Number.isFinite(bytes) || bytes < 16384 || bytes > 134217728) return NaN;
     return bytes;
   }
 
@@ -3583,7 +3584,8 @@
   };
 
   function updatePublishStep(root, key, status, text) {
-    const item = root.querySelector('[data-step="' + key + '"]');
+    state.publish.steps[key] = { status: status, text: text || '' };
+    const item = root && root.querySelector('[data-step="' + key + '"]');
     if (!item) return;
     item.dataset.status = status;
     const label = item.querySelector('.publish-step-text');
@@ -3591,12 +3593,74 @@
   }
 
   function setPublishProgress(root, percent) {
-    const button = $('#oneClickConfirm', root);
-    if (!button) return;
     const value = Math.max(0, Math.min(100, Math.round(percent)));
+    state.publish.percent = value;
+    const button = root && root.querySelector('#oneClickConfirm');
+    if (!button) return;
     button.style.setProperty('--publish-progress', value + '%');
     const sub = button.querySelector('small');
-    if (sub) sub.textContent = value + '%';
+    if (sub && state.publish.running) sub.textContent = value + '%';
+  }
+
+  function resetPublishState() {
+    state.publish.running = true;
+    state.publish.finished = false;
+    state.publish.percent = 0;
+    state.publish.failures = [];
+    state.publish.steps = {
+      create: { status: 'pending', text: '生成种子' },
+      qb: { status: 'pending', text: '推送 qBittorrent' },
+      seed: { status: 'pending', text: '应用做种设置' },
+      115: { status: 'pending', text: '推送 115 离线' }
+    };
+  }
+
+  function clearPublishState() {
+    state.publish.running = false;
+    state.publish.finished = false;
+    state.publish.percent = 0;
+    state.publish.failures = [];
+    state.publish.steps = {};
+  }
+
+  // 把发布进度回填到当前打开的一键发布弹窗（关闭后重新打开也能看到进度）
+  function renderPublishState(root) {
+    const publish = state.publish;
+    const hasSteps = Object.keys(publish.steps).length > 0;
+    Object.keys(publish.steps).forEach(key => {
+      const item = root.querySelector('[data-step="' + key + '"]');
+      if (!item) return;
+      const step = publish.steps[key];
+      item.dataset.status = step.status;
+      const label = item.querySelector('.publish-step-text');
+      if (label && step.text) label.textContent = step.text;
+    });
+    if (!hasSteps) return;
+    setPublishProgress(root, publish.percent);
+    const flow = $('#publishFlow', root);
+    const button = $('#oneClickConfirm', root);
+    if (!button) return;
+    const title = button.querySelector('strong');
+    const sub = button.querySelector('small');
+    if (publish.running) {
+      if (flow) flow.classList.add('is-busy');
+      button.disabled = true;
+      button.classList.remove('is-done');
+      if (title) title.textContent = '发布中…';
+      if (sub) sub.textContent = publish.percent + '%';
+    } else if (publish.finished) {
+      if (flow) flow.classList.remove('is-busy');
+      button.disabled = false;
+      button.classList.add('is-done');
+      if (title) title.textContent = '完成';
+      if (sub) sub.textContent = '点击关闭';
+    } else {
+      if (flow) flow.classList.remove('is-busy');
+      button.disabled = false;
+      button.classList.remove('is-done');
+      if (title) title.textContent = '开始';
+      if (sub) sub.textContent = '一键发布';
+    }
   }
 
   function openOneClickPublish() {
@@ -3605,6 +3669,7 @@
       toast('请选择至少一个已上传完成的文件', 'warn');
       return;
     }
+    if (state.publish.finished && !state.publish.running) clearPublishState();
     const embed = $('#torrentEmbedEd2k') && $('#torrentEmbedEd2k').checked;
     const servers = (state.integrations && state.integrations.qb_servers) || [];
     const offline = (state.integrations && state.integrations.offline115) || {};
@@ -3993,8 +4058,11 @@
         let lastQbFailures = [];
         const qbPushed = new Set();
 
+        renderPublishState(root);
+
         button.addEventListener('click', async () => {
-          if (finished) {
+          if (state.publish.running) return;
+          if (finished || state.publish.finished) {
             closeModal();
             return;
           }
@@ -4031,6 +4099,8 @@
             oneclick_cid: saveCid
           });
 
+          resetPublishState();
+          updatePublishStep(root, 'create', 'running', '正在计算 ED2K 0%');
           button.disabled = true;
           if (flow) flow.classList.add('is-busy');
           if (startTitle) startTitle.textContent = '发布中…';
@@ -4039,9 +4109,11 @@
             const ed2kReady = await computeEd2kForSelection(selected.map(file => file.id), pct => {
               setPublishProgress(root, PUBLISH_PROGRESS.start +
                 pct * (PUBLISH_PROGRESS.ed2kDone - PUBLISH_PROGRESS.start) / 100);
+              updatePublishStep(root, 'create', 'running', '正在计算 ED2K ' + Math.round(pct) + '%');
             });
             if (!ed2kReady) {
               toast('已停止计算 ED2K', 'info');
+              clearPublishState();
               updatePublishStep(root, 'create', 'pending', '生成种子');
               setPublishProgress(root, 0);
               button.disabled = false;
@@ -4095,6 +4167,7 @@
                 job = await waitTorrentJob(created.job_id, 600000, pct => {
                   setPublishProgress(root, PUBLISH_PROGRESS.createStart +
                     pct * (PUBLISH_PROGRESS.createDone - PUBLISH_PROGRESS.createStart) / 100);
+                  updatePublishStep(root, 'create', 'running', '正在生成种子 ' + Math.round(pct) + '%');
                 });
                 setPublishProgress(root, PUBLISH_PROGRESS.createDone);
                 const resolvedName = (job.result && job.result.name) || name;
@@ -4178,6 +4251,10 @@
               updatePublishStep(root, '115', 'done', '115 已提交');
               setPublishProgress(root, PUBLISH_PROGRESS.done);
             }
+            state.publish.running = false;
+            state.publish.finished = true;
+            state.publish.failures = lastQbFailures.slice();
+            renderPublishState(root);
             finished = true;
             button.disabled = false;
             button.classList.add('is-done');
@@ -4192,12 +4269,15 @@
             await refresh();
             renderTorrentJob();
           } catch (err) {
-            const running = root.querySelector('.publish-step[data-status="running"]');
-            if (running) {
-              running.dataset.status = 'error';
-              const label = running.querySelector('.publish-step-text');
-              if (label) label.textContent = label.textContent.replace(/…$/, '') + '失败';
-            }
+            state.publish.running = false;
+            state.publish.finished = false;
+            Object.keys(state.publish.steps).forEach(key => {
+              const step = state.publish.steps[key];
+              if (step.status !== 'running') return;
+              step.status = 'error';
+              step.text = String(step.text || '').replace(/…$/, '') + '失败';
+            });
+            renderPublishState(root);
             toast('发布失败：' + err.message, 'error');
             button.disabled = false;
             button.classList.remove('is-done');
@@ -4226,7 +4306,7 @@
     }
     if (typeof options.trackers === 'string') $('#torrentTrackers').value = options.trackers;
     const bytes = pieceOptionBytes(options.piece);
-    setPieceSize(Number.isFinite(bytes) ? bytes : 0);
+    setPieceSize(Number.isFinite(bytes) && bytes <= 134217728 ? bytes : 0);
     $('#torrentPrivate').checked = !!options.private;
     const embed = options.embed_ed2k !== undefined ? options.embed_ed2k : options.embedEd2k;
     $('#torrentEmbedEd2k').checked = embed !== false;

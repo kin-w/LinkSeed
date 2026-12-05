@@ -69,9 +69,7 @@ class PieceSizeTest(unittest.TestCase):
         self.assertEqual(torrent.supported_piece_size(16384), 16384)
         self.assertEqual(torrent.supported_piece_size("32768"), 32768)
         self.assertEqual(torrent.supported_piece_size(134217728), 134217728)
-        self.assertEqual(torrent.supported_piece_size(268435456), 268435456)
-        self.assertEqual(torrent.supported_piece_size(1073741824), 1073741824)
-        for invalid in (0, 1, 16383, 24576, 1073741825, 2147483648, -16384, "abc", None):
+        for invalid in (0, 1, 16383, 24576, 268435456, 1073741824, 2147483648, -16384, "abc", None):
             with self.subTest(value=invalid):
                 self.assertEqual(torrent.supported_piece_size(invalid), 0)
 
@@ -208,14 +206,19 @@ class TorrentCreateTest(unittest.TestCase):
         self.assertEqual(parsed["files"], [{"path": "movie.mkv", "size": 11}])
         self.assertEqual(parsed["piece_count"], 1)
 
-    def test_explicit_1gib_piece_size(self):
+    def test_explicit_max_piece_size(self):
         records = self.make_records([("big.bin", b"x" * 50000)])
-        result, data, _ = self.create(records, piece_size=1073741824)
-        self.assertEqual(result["piece_length"], 1073741824)
+        result, data, _ = self.create(records, piece_size=134217728)
+        self.assertEqual(result["piece_length"], 134217728)
         self.assertEqual(result["piece_count"], 1)
         parsed = torrent.parse_torrent(data)
         self.assertEqual(parsed["piece_count"], 1)
         self.assertEqual(parsed["info_hash"], result["info_hash"])
+
+    def test_oversized_piece_size_falls_back_to_auto(self):
+        records = self.make_records([("big.bin", b"x" * 50000)])
+        result, _, _ = self.create(records, piece_size=1073741824)
+        self.assertEqual(result["piece_length"], torrent.auto_piece_size(50000))
 
     def test_multi_file_torrent_layout_and_hash(self):
         data1 = b"A" * 20000
