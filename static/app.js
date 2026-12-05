@@ -89,6 +89,7 @@
   let pollFailures = 0;
   let refreshInFlight = null;
   let lastFocus = null;
+  let modalCloseHook = null;
 
 
   function loadJSON(key, fallback) {
@@ -1384,7 +1385,6 @@
     $('#parseSelectionActions').hidden = tab !== 'parse';
 
     if (tab === 'ed2k') {
-      updateEd2kQbButtons();
       const count = state.selected.size;
       const total = moduleFiles('ed2k').length;
       const done = moduleFiles('ed2k').filter(file => file.ed2k && file.ed2k.status === 'done').length;
@@ -1437,20 +1437,6 @@
       if (button) button.disabled = picked.length === 0;
     });
   }
-
-  function updateEd2kQbButtons() {
-    const holder = $('#ed2kBarQb');
-    if (!holder) return;
-    const servers = (state.integrations && state.integrations.qb_servers) || [];
-    const sig = servers.map(server => server.id + ':' + server.name).join('|');
-    if (holder.dataset.sig === sig) return;
-    holder.dataset.sig = sig;
-    holder.innerHTML = servers.map(server =>
-      '<button class="btn btn-secondary btn-sm" type="button" data-qb-push="' + esc(server.id) + '" title="创建种子并推送到 ' + esc(server.name) + '">' +
-        icon('server') + '推送 ' + esc(server.name) + '</button>'
-    ).join('');
-  }
-
 
   function setSelected(id, value, moveAnchor) {
     if (value) state.selected.add(id);
@@ -3675,6 +3661,7 @@
     const offline = (state.integrations && state.integrations.offline115) || {};
     const defaultName = $('#torrentName').value.trim() || defaultTorrentName();
     const total = selected.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    const trackerCount = trackerEntries().length;
     const savedIds = Array.isArray(state.oneClick.qbIds) ? state.oneClick.qbIds : [];
     const validIds = savedIds.filter(id => servers.some(item => item.id === id));
     const has115Cookie = !!offline.has_cookie;
@@ -3701,6 +3688,11 @@
           '<small class="flow-name" title="' + esc(defaultName) + '">' + esc(defaultName || '自动命名') + '</small>' +
           '<small>' + selected.length + ' 个 · ' + fmtSize(total) + '</small>' +
         '</div>' +
+        '<span class="flow-arrow">→</span>' +
+        '<button class="flow-card' + (trackerCount ? '' : ' is-off') + '" id="oneClickTrackerCard" type="button" title="点击打开 Tracker 设置">' + icon('link') +
+          '<strong>Tracker</strong>' +
+          '<small id="oneClickTrackerValue">' + (trackerCount ? trackerCount + ' 个 · 已配置' : '未配置 · 点击配置') + '</small>' +
+        '</button>' +
         '<span class="flow-arrow">→</span>' +
         (servers.length
           ? '<button class="flow-card" id="oneClickQbCard" type="button" aria-haspopup="listbox" aria-expanded="false">' +
@@ -3746,6 +3738,13 @@
         const button = $('#oneClickConfirm', root);
         const startTitle = button ? button.querySelector('strong') : null;
         const startSub = button ? button.querySelector('small') : null;
+        const trackerCard = $('#oneClickTrackerCard', root);
+        if (trackerCard) {
+          trackerCard.addEventListener('click', () => {
+            if (state.publish.running) return;
+            openTrackerConfig(() => openOneClickPublish());
+          });
+        }
 
         let popPush = null;
         let oneClickAutoPath = '';
@@ -4558,7 +4557,7 @@
   }
 
 
-  function openTrackerConfig() {
+  function openTrackerConfig(onClose) {
     openModal(
       '<div class="settings-head">' +
         '<div class="settings-heading">' +
@@ -4623,6 +4622,7 @@
       },
       'settings-modal'
     );
+    modalCloseHook = typeof onClose === 'function' ? onClose : null;
   }
 
   function applyEnabledTabs() {
@@ -4666,16 +4666,21 @@
   function closeModal() {
     document.querySelectorAll('.qb-multi-pop').forEach(el => el.remove());
     const root = $('#modalRoot');
-    if (!root.children.length) return;
-    root.innerHTML = '';
-    document.body.classList.remove('modal-open');
-    if (lastFocus && typeof lastFocus.focus === 'function') {
-      try { lastFocus.focus(); } catch (err) { }
+    const hook = modalCloseHook;
+    modalCloseHook = null;
+    if (root.children.length) {
+      root.innerHTML = '';
+      document.body.classList.remove('modal-open');
+      if (lastFocus && typeof lastFocus.focus === 'function') {
+        try { lastFocus.focus(); } catch (err) { }
+      }
+      lastFocus = null;
     }
-    lastFocus = null;
+    if (typeof hook === 'function') hook();
   }
 
   function openModal(html, onReady, className) {
+    modalCloseHook = null;
     closeModal();
     lastFocus = document.activeElement;
     const root = $('#modalRoot');
@@ -4792,7 +4797,7 @@
     '</div>';
   }
 
-  async function openServices(onSaved) {
+  async function openServices(onClose) {
     let data;
     try {
       data = await api('/api/integrations');
@@ -5013,9 +5018,10 @@
             try {
               await api('/api/integrations/unlock', { method: 'POST', body: { password: password } });
               toast('115 Cookie 已解锁，之后会自动用于推送', 'ok');
+              modalCloseHook = null;
               closeModal();
               await loadIntegrations();
-              openServices(onSaved);
+              openServices(onClose);
             } catch (err) {
               toast('解锁失败：' + err.message, 'error');
               unlockButton.disabled = false;
@@ -5053,9 +5059,10 @@
               }
             });
             toast('推送服务已保存', 'ok');
+            modalCloseHook = null;
             closeModal();
             await loadIntegrations();
-            if (typeof onSaved === 'function') onSaved();
+            if (typeof onClose === 'function') onClose();
           } catch (err) {
             toast('保存失败：' + err.message, 'error');
             button.disabled = false;
@@ -5065,6 +5072,7 @@
       },
       'settings-modal'
     );
+    modalCloseHook = typeof onClose === 'function' ? onClose : null;
   }
 
   async function openSettings() {
@@ -5291,53 +5299,6 @@
     throw new Error('生成种子超时，请稍后重试');
   }
 
-  async function pushEd2kToQb(serverId) {
-    const servers = (state.integrations && state.integrations.qb_servers) || [];
-    const server = servers.find(item => item.id === serverId);
-    if (!server) {
-      toast('qBittorrent 服务器不存在，请重新打开「推送服务」保存后再试', 'warn');
-      return;
-    }
-    const pool = state.selected.size
-      ? moduleFiles('ed2k').filter(file => state.selected.has(file.id))
-      : moduleFiles('ed2k');
-    const ids = pool.filter(file => file.complete).map(file => file.id);
-    if (!ids.length) {
-      toast('没有可推送的完整文件', 'warn');
-      return;
-    }
-    toast('正在获取公共 Tracker…', 'info');
-    let trackers = [];
-    try {
-      const trackerData = await api('/api/trackers');
-      trackers = Array.isArray(trackerData.trackers) ? trackerData.trackers.slice(0, 30) : [];
-    } catch (err) {
-
-    }
-    toast('正在生成种子并准备推送…', 'info');
-    const firstFile = pool.find(file => file.complete);
-    const defaultName = firstFile ? firstFile.name.replace(/\.[^.]+$/, '') : '';
-    try {
-      const created = await api('/api/torrent/create', {
-        method: 'POST',
-        body: {
-          ids: ids,
-          name: defaultName,
-          trackers: trackers,
-          piece_size: 0,
-          private: false,
-          embed_ed2k: true,
-          comment: ''
-        }
-      });
-      const job = await waitTorrentJob(created.job_id);
-      await refresh();
-      openQbPush(job, server);
-    } catch (err) {
-      toast('推送失败：' + err.message, 'error');
-    }
-  }
-
   function openParseQbPush(server) {
     if (!state.torrentImportFile) {
       toast('请先重新上传种子文件，再推送到 qBittorrent', 'warn');
@@ -5480,38 +5441,26 @@
     const pool = state.selected.size
       ? moduleFiles('ed2k').filter(file => state.selected.has(file.id))
       : moduleFiles('ed2k');
-    const ids = pool.filter(file => file.complete).map(file => file.id);
+    const ids = pool
+      .filter(file => file.complete && file.ed2k && file.ed2k.status === 'done')
+      .map(file => file.id);
     if (!ids.length) {
-      toast('没有可推送的完整文件', 'warn');
+      toast('没有已生成 ED2K 链接的文件', 'warn');
       return;
     }
-    toast('正在获取公共 Tracker…', 'info');
-    let trackers = [];
-    try {
-      const trackerData = await api('/api/trackers');
-      trackers = Array.isArray(trackerData.trackers) ? trackerData.trackers.slice(0, 30) : [];
-    } catch (err) {
-
+    if (ids.length > 50) {
+      toast('一次最多推送 50 条，请勾选要推送的文件', 'warn');
+      return;
     }
-    toast('正在生成种子并准备推送 115 离线…', 'info');
-    const firstFile = pool.find(file => file.complete);
-    const defaultName = firstFile ? firstFile.name.replace(/\.[^.]+$/, '') : '';
+    toast('正在推送 ' + ids.length + ' 条 ED2K 链接到 115…', 'info');
     try {
-      const created = await api('/api/torrent/create', {
-        method: 'POST',
-        body: {
-          ids: ids,
-          name: defaultName,
-          trackers: trackers,
-          piece_size: 0,
-          private: false,
-          embed_ed2k: true,
-          comment: ''
-        }
-      });
-      const job = await waitTorrentJob(created.job_id);
-      await refresh();
-      open115Push(job);
+      const data = await api('/api/115/push-links', { method: 'POST', body: { ids } });
+      const parts = [];
+      if (data.submitted) parts.push('已提交 ' + data.submitted + ' 条');
+      if (data.duplicate) parts.push(data.duplicate + ' 条已存在');
+      if (data.failed) parts.push(data.failed + ' 条失败');
+      toast(parts.join('，') || '没有提交任何链接', data.failed ? 'warn' : 'ok');
+      if (data.failed && data.error) toast(data.error, 'error');
     } catch (err) {
       toast('推送失败：' + err.message, 'error');
     }
@@ -6536,16 +6485,6 @@
       }
       deleteFiles(ids);
     });
-    $('#ed2kSelectionActions').addEventListener('click', event => {
-      const setup = event.target.closest('[data-qb-setup]');
-      if (setup) {
-        openServices();
-        return;
-      }
-      const push = event.target.closest('[data-qb-push]');
-      if (push) pushEd2kToQb(push.dataset.qbPush);
-    });
-
     $('#copyImportedBtn').addEventListener('click', copyImported);
     $('#exportImportedBtn').addEventListener('click', exportImported);
     $('#clearImportedBtn').addEventListener('click', clearImported);
